@@ -1,0 +1,1743 @@
+// ==UserScript==
+// @name         Lecangs WMS 2C Outbound Assistant
+// @namespace    lecangs.wms.outbound-assistant
+// @version      1.3.4
+// @description  View-only: Large Parcel 2C dashboard (stages, completion, hourly work), suggested picking-task priorities and waves, load per picker and per carrier. It only reads; it never changes WMS.
+// @homepageURL  https://github.com/conanlee007/warehouse-userscripts
+// @updateURL    https://raw.githubusercontent.com/conanlee007/warehouse-userscripts/main/wms-2c-outbound-assistant.user.js
+// @downloadURL  https://raw.githubusercontent.com/conanlee007/warehouse-userscripts/main/wms-2c-outbound-assistant.user.js
+// @match        https://wms.lecangs.com/*
+// @run-at       document-idle
+// @inject-into  content
+// @grant        none
+// @noframes
+// ==/UserScript==
+
+/* v1.2 merges the former "WMS 2C Board" script in as the first tab, 2C Dashboard. That tab re-reads its counts on a timer
+ * (1 min by default, can be switched off) while it is showing; every other tab reads only when opened or when Refresh is pressed.
+ * What this script reads:
+ *   GET  /api/warehouse/get                               the warehouse the session is on
+ *   GET  /api/wmsCarrier/getWmsCarrierList, /getDirectsCascader/{id}   carriers and their lines
+ *   POST /api/outbound/pick/queryPickTaskByPage           picking tasks (Unassigned, Awaiting Pick, Picking, completed today)
+ *   POST /api/outbound/pick/queryPickDetail               the locations of one picking task; asked once per task, then kept on this computer
+ *   POST /api/outbound/wave/analysis/countOrder, /queryByPage, /summaryAll   the pool waiting to be waved
+ *   POST /api/outbound/wave/getOutboundWaveTaskListForPage   wave history
+ *   POST /api/outbound/order/2c/countGroupByStatus, /api/dash/view/orderCompletion, /api/dash/view/queryOutboundHourDimension   dashboard counts
+ * This is the view-only build: it writes nothing. The apply / wave buttons are switched off and the two write addresses are removed from this file.
+ * It never switches the warehouse, and it stops if the warehouse changed since the data was read. */
+(function () {
+  'use strict';
+
+  /* View-only build switch. The published (GitHub) copy is generated with this set to true: it shows everything
+     but has no button that changes WMS, and requests to the two write addresses are refused. */
+  var VIEW_ONLY = true;
+  var HOST_ID = 'wms-2c-assistant-host';
+  if (window.top !== window.self || document.getElementById(HOST_ID)) return;
+
+  var FAB_KEY = 'wms2cAssistant.fab', PREF_KEY = 'wms2cAssistant.prefs', TRIAL_KEY = 'wms2cAssistant.trial', LOG_KEY = 'wms2cAssistant.log', VISIT_KEY = 'wms2cAssistant.visits';
+  var PAGE_PICK = 100;            // picking tasks per request, as the page does
+  var POOL = 4;                   // requests in flight at once
+  var VISIT_POOL = 3;             // pick-detail requests in flight at once (one per multi-location task, once a day)
+  var STALE_MS = 3 * 60 * 1000;   // data older than this is re-read before anything is submitted
+  var CHUNK = 50;                 // (unused in the view-only build)
+  var LOG_KEEP = 200;             // log entries kept on this computer
+  var TRIAL_SOFT_MAX = 100;       // first wave made with this tool: bigger than this needs an extra tick
+  var WAVE_POLL_MS = 3000, WAVE_POLL_MAX = 12;   // after a wave is submitted, look for its result this often / this many times
+
+  var U = {
+    wh: '/api/warehouse/get',
+    carriers: '/api/wmsCarrier/getWmsCarrierList?onlyDefault=false',
+    tree: '/api/wmsCarrier/getDirectsCascader/',
+    pickPage: '/api/outbound/pick/queryPickTaskByPage',
+    pickDetail: '/api/outbound/pick/queryPickDetail',
+    adjust: '',
+    count: '/api/outbound/wave/analysis/countOrder',
+    poolPage: '/api/outbound/wave/analysis/queryByPage',
+    summaryAll: '/api/outbound/wave/analysis/summaryAll',
+    execute: '',
+    waveHist: '/api/outbound/wave/getOutboundWaveTaskListForPage'
+  };
+
+  /* Priority levels as WMS stores them, highest first. SEND is the value posted for each level.
+     The WMS front-end code lists Very Urgent as "VERY_URGENT " with a trailing space, but the server rejects
+     that spelling with error 99999 ("Sorry, the system went wrong"); checked 2026-11-28 with the read-only
+     priority filter of the picking list, which accepts "VERY_URGENT" and fails on "VERY_URGENT ". So: no space. */
+  var LEVELS = ['VERY_URGENT', 'URGENT', 'NORMAL', 'TRIVIAL'];
+  var RANK = { VERY_URGENT: 3, URGENT: 2, NORMAL: 1, TRIVIAL: 0 };
+  var SEND = { VERY_URGENT: 'VERY_URGENT', URGENT: 'URGENT', NORMAL: 'NORMAL', TRIVIAL: 'TRIVIAL' };
+  var LNAME = { VERY_URGENT: 'Very Urgent', URGENT: 'Urgent', NORMAL: 'Normal', TRIVIAL: 'Low' };
+  var LCLS = { VERY_URGENT: 'vu', URGENT: 'u', NORMAL: 'n', TRIVIAL: 'l' };
+
+  var DEFAULT_RULES = { hotLines: ['HOT(Priority)'], singleSkuMax: 1, thirdFirst: true, includeDown: true, waveQty: [10, 5], split: ['FedEx / Local hub'] };
+
+  var TEXT = {
+    zh: {
+      fab: '出库助手', title: '2C 出库助手', refresh: '刷新', close: '关闭', rules: '规则设置', readAt: '读取于', whTime: '仓库当地时间', onDemand: '只在打开和点刷新时读取',
+      fabTip: '点击打开；按住拖动可以挪位置', vo: '只读版', voNote: '只读版：只显示数据，不调优先级，也不汇波。',
+      tabBoard: '2C 看板', titleS: '2C 出库助手', sortBy: '排序', hiLo: '从多到少', loHi: '从少到多', taken: '张已领', showMore: '再显示 {n} 张', showLess: '收起', ruleTap: '四档规则，点开看', waveDesk: '手机上只显示建议；汇波请在电脑上做。', allS: '全选', auto: '自动刷新', off: '关闭', pickingNow: '正在拣货', tabPrio: '拣货优先级', tabWave: '汇波', tabLog: '操作记录', loading: '读取中', notRead: '还没有读取，点"刷新"。',
+      signIn: '未登录或会话已失效。请先登录 WMS，再点刷新。', whChanged: 'WMS 当前仓库变了，已按新仓库重新读取，请重新核对：', staleReloaded: '数据超过 3 分钟，已重新读取并重新计算。请再核对一遍，然后再点执行。',
+      await: '待拣', unassigned: '未分配', tasks: '张', orders: '单', pickers: '个拣货员', mustFirst: '超时且单 SKU、还不是最急', singleLow: '单 SKU 还没到 Urgent', hot: 'HOT', overdue: '已超时', toChange: '建议调整', restOk: '其余不用动',
+      curRule: '当前规则', rule1: '已超时，且 SKU 不超过 {n} 个', rule2: '其余 SKU 不超过 {n} 个的', rule3: '剩下的超时单，和线路是', rule4: '其他', editRule: '修改规则',
+      run: '执行选中的 {n} 张', runTrial: '首次试运行：只提交 1 张', undo: '撤销上一次', lastRun: '上一次', none: '无',
+      trialPrio: '首次试运行：调整优先级的接口参数是从 WMS 前端代码里读出来的，还没在这台电脑上成功过。这次只会提交选中的第 1 张，核对成功后才开放批量。',
+      trialOk: '试运行成功：WMS 已按预期改了优先级。现在可以批量执行。', trialBad: '试运行没有通过：提交后重新读取，优先级没有变成预期的档位。批量功能保持关闭，请把这条信息告诉开发者。',
+      gUp: '升到', gTo: '调到', gDown: '降级', selAll: '全选这一组', inclDown: '建议里包含降级', noChange: '不用调的', show: '展开', hide: '收起', nothing: '没有需要调整的拣货单。',
+      cTask: '拣货单', cWave: '波次', cLine: '快递 / 线路', cOrders: '订单', cSku: 'SKU', cDens: '每 SKU 单数', cZone: '库区', cLevel: '层高', cState: '状态', cPicker: '拣货员', cChange: '当前 → 建议', cWhy: '原因',
+      whySingle: '{n} 个 SKU', whyMulti: '{n} 个 SKU', whyOther: '没超时、不是 HOT、{n} 个 SKU',
+      dlgPrio: '确认调整优先级', dlgUndo: '确认撤销上一次调整', wh: '仓库', total: '合计', cancel: '取消', submit: '确认提交', submitWave: '确认汇波', ok: '知道了',
+      warnPrio: '提交后会立刻改到 WMS 上。执行完会重新读取核对，可以用"撤销上一次"改回去。', oneTask: '首次试运行，只提交这 1 张', excluded: '不含 AGV 和紧急拣货任务',
+      resPrio: '调整结果', sent: '已提交', verified: '核对一致', mismatch: '没有变成预期档位', gone: '已不在待拣 / 未分配（可能已开始拣货）', failed: '提交失败',
+      undoNone: '没有可以撤销的记录。', undoSkip: '已经不在原档位或已开始拣货的会跳过。', undone: '已撤销',
+      poolAll: '待汇波（大件单品）', poolSame: '和 Create Wave(L) 页面同一个范围', poolOver: '其中已超时', mustToday: '当天必须赶上', wavedToday: '今天已汇波', waves: '波', pickTasks: '张拣货单', sugWaves: '建议的波次', sugOrder: '先超时，再大单',
+      poolTitle: '待汇波的池子', poolSub: '按线路；拆 C / NC 的线路各占一行', cPool: '待汇波', perSku: '每 SKU', one: '1 单', sugTitle: '建议的波次', sugSub: '从上往下做；一次执行一波', preview: '预览并汇波',
+      qty: 'Products QTY ≥ {n}', skus: '个 SKU', avg: '平均每 SKU', sugNote: '零散单（每 SKU 不到 {n} 单）不主动建议，上表看得到数量；需要时在"规则设置"里把门槛调低。', noPool: '没有待汇波的单。', noSug: '按当前规则没有建议的波次。',
+      dlgWave: '确认汇波', line: '线路', cond: '条件', condBase: '大件单品 · Brand New · 无 Pack Slip', warnWave: '数量来自 WMS 的汇总接口。提交后 WMS 会生成波次和拣货单；汇完这里会显示成功、失败和缺货的 SKU。',
+      trialWave: '这是第一次用本工具汇波，汇波接口的参数是从 WMS 前端代码里读出来的，还没在这台电脑上成功过。建议先选订单数最少的一波试。', trialTick: '我知道这是第一次，仍然要汇这一波',
+      waveEmpty: 'WMS 汇总接口返回这一波没有可汇的单，池子可能刚被别人汇过。已重新读取。', waving: '已提交，正在等 WMS 生成波次', resWave: '汇波结果', waveNo: '波次号', waved: '成功', waveFail: '失败', lack: '缺货 SKU', waveUnknown: '已提交，但 30 多秒内没在波次历史里找到新波次。请到 Wave History 页面确认，不要重复提交。',
+      logEmpty: '还没有操作记录。', logOnly: '只存在这台电脑上', cTime: '时间', cOp: '操作', cWhat: '内容', cRes: '结果', opPrio: '调整优先级', opUndo: '撤销', opWave: '汇波', allOk: '全部成功',
+      sHot: 'HOT 线路（逗号分隔）', sSingle: 'SKU 不超过几个算"单 SKU 拣货单"', sThird: '剩下的超时单和 HOT 单排在其他单前面（设为 Normal，其他单设为 Low）。不勾则反过来', sQty: '汇波的 Products QTY 门槛（从大到小，逗号分隔）', sSplit: '要分 C / NC 汇波的线路（写成"快递 / 线路"，逗号分隔）', save: '保存', reset: '恢复默认',
+      busy: '正在处理，请稍候',
+      tabPicker: '拣货员', tabCarrier: '快递投入', people: '人', pickersToday: '今天在拣货的人', withWork: '名下还有待拣或在拣的', doneToday: '今天已完成', visits: '次储位', ran: '跑了', toRun: '还要跑',
+      sortTip: '点一下按这一列排序，再点一次反过来', copy: '复制', copied: '已复制', copyFail: '没复制成', assignedLeft: '已分配、还没拣完', notAssigned: '还没分配给人', eachPicker: '每个拣货员', pickerSub: '点列头排序，再点一次反过来 · 点一行看他名下的拣货单（没拣完的和今天已完成的） · 人名可以选中复制', cStart: '开始', cEnd: '结束', cUsed: '耗时', uMin: '分钟', uHr: '小时', soFar: '已 {n}', soFarTip: '还在拣：从开始到现在', doneSec: '今天已完成（{n} 张，最近完成的在前）', cFirst: '开始时间', sinceTip: '今天第一张拣货单的开始时间', sinceNote: '开始时间 = 他今天第一张拣货单的开始时间。', other: '其他',
+      cClaimed: '今天领取', byCarrier: '按快递分（拣货单）', cDone: '今天已完成', cPicking: '正在拣', cLeft: '后面还有', cVisits: '跑储位次数', cRan: '已跑', cToRun: '还要跑', unassignedRow: '未分配（还没给人）', subtotalRow: '小计（{n} 个拣货员）', totalRow: '合计（小计 + 未分配）',
+      visitNote: '跑储位次数：一张拣货单要去几个储位就算几次；不同拣货单去同一个储位，每张各算一次。只去一个储位的拣货单直接算 1 次，其余的逐张读明细，每张只读一次、存在这台电脑上。',
+      visitLoading: '正在读取储位明细', visitFail: '有 {n} 张拣货单的储位明细没读到，次数里没算它们', doneNote: '今天已完成 = 今天创建并拣完的拣货单。',
+      leftOf: '还没拣完', inWork: '在做', noOne: '没人在做', fewest: '每人名下单量最多的线路', perHead: '每人名下', carrierTitle: '每家快递、每条线路的拣货投入', carrierSub: '"在做的人" = 名下有这条线路待拣或在拣的拣货单',
+      cUnassigned: '未分配', cAwait: '待拣', tasksOrders: '张 / 单', cWorkers: '在做的人', cPerHead: '每人名下待拣单量', cWho: '谁在做（名下待拣张数）', more: '另 {n} 人', carrierNote: '未分配的拣货单还没有人，不计入"在做的人"。同一个人可以同时在几条线路上。'
+    },
+    en: {
+      fab: 'Outbound', title: '2C Outbound Assistant', refresh: 'Refresh', close: 'Close', rules: 'Rules', readAt: 'Read at', whTime: 'warehouse time', onDemand: 'read only when opened or refreshed',
+      fabTip: 'Click to open; drag to move it', vo: 'View only', voNote: 'View-only version: it shows data and does not change priorities or make waves.',
+      tabBoard: '2C Dashboard', titleS: '2C Outbound', sortBy: 'Sort by', hiLo: 'High → low', loHi: 'Low → high', taken: 'taken', showMore: 'Show {n} more', showLess: 'Show fewer', ruleTap: '4 levels · tap to see', waveDesk: 'On the phone waves are shown only. Make them on the computer.', allS: 'All', auto: 'Auto-refresh', off: 'Off', pickingNow: 'picking now', tabPrio: 'Pick priority', tabWave: 'Waves', tabLog: 'Log', loading: 'Reading', notRead: 'Nothing read yet. Press Refresh.',
+      signIn: 'Not signed in, or the session ended. Sign in to WMS, then press Refresh.', whChanged: 'WMS is now on another warehouse. Everything was read again for it, please check again:', staleReloaded: 'The data was older than 3 minutes, so it was read and calculated again. Check it once more, then press the button again.',
+      await: 'Awaiting pick', unassigned: 'Unassigned', tasks: 'tasks', orders: 'orders', pickers: 'pickers', mustFirst: 'Overdue single-SKU, not yet top', singleLow: 'Single-SKU not yet Urgent', hot: 'HOT', overdue: 'Overdue', toChange: 'Suggested changes', restOk: 'others stay as they are',
+      curRule: 'Rules', rule1: 'overdue and at most {n} SKU', rule2: 'other tasks with at most {n} SKU', rule3: 'remaining overdue tasks, and line', rule4: 'everything else', editRule: 'Edit rules',
+      run: 'Apply to {n} selected tasks', runTrial: 'First trial: submit 1 task only', undo: 'Undo last', lastRun: 'Last time', none: 'none',
+      trialPrio: 'First trial: the parameters of the priority call were read from the WMS front-end code and have not succeeded on this computer yet. This time only the first selected task is submitted; batches open once it checks out.',
+      trialOk: 'Trial passed: WMS changed the priority as expected. Batches are now open.', trialBad: 'Trial did not pass: after submitting and reading again, the priority is not the expected level. Batches stay closed; please pass this on to the developer.',
+      gUp: 'Raise to', gTo: 'Set to', gDown: 'Lower', selAll: 'Select this group', inclDown: 'Include lowering', noChange: 'No change needed', show: 'show', hide: 'hide', nothing: 'No picking task needs a change.',
+      cTask: 'Pick task', cWave: 'Wave', cLine: 'Carrier / line', cOrders: 'Orders', cSku: 'SKUs', cDens: 'Orders per SKU', cZone: 'Zone', cLevel: 'Level', cState: 'Status', cPicker: 'Picker', cChange: 'Now → suggested', cWhy: 'Why',
+      whySingle: '{n} SKU', whyMulti: '{n} SKUs', whyOther: 'not overdue, not HOT, {n} SKUs',
+      dlgPrio: 'Confirm priority changes', dlgUndo: 'Confirm undo of the last change', wh: 'Warehouse', total: 'Total', cancel: 'Cancel', submit: 'Submit', submitWave: 'Create wave', ok: 'OK',
+      warnPrio: 'This changes WMS right away. Afterwards the tasks are read again and checked; "Undo last" puts them back.', oneTask: 'First trial, only this one task is submitted', excluded: 'AGV and urgent picking tasks are left out',
+      resPrio: 'Result', sent: 'Submitted', verified: 'checked OK', mismatch: 'not at the expected level', gone: 'no longer awaiting / unassigned (picking may have started)', failed: 'Submit failed',
+      undoNone: 'Nothing to undo.', undoSkip: 'Tasks that are no longer at that level, or already being picked, are skipped.', undone: 'undone',
+      poolAll: 'Waiting to be waved (large, single)', poolSame: 'same scope as the Create Wave(L) page', poolOver: 'Of which overdue', mustToday: 'must ship today', wavedToday: 'Waved today', waves: 'waves', pickTasks: 'pick tasks', sugWaves: 'Suggested waves', sugOrder: 'overdue first, then big SKUs',
+      poolTitle: 'The pool', poolSub: 'per line; lines split by C / NC take one row each', cPool: 'To wave', perSku: 'per SKU', one: '1 order', sugTitle: 'Suggested waves', sugSub: 'work from the top; one wave at a time', preview: 'Preview and wave',
+      qty: 'Products QTY ≥ {n}', skus: 'SKUs', avg: 'avg per SKU', sugNote: 'Scattered orders (under {n} per SKU) are not suggested; the table shows how many there are. Lower the threshold in Rules if needed.', noPool: 'Nothing is waiting to be waved.', noSug: 'No wave to suggest under the current rules.',
+      dlgWave: 'Confirm wave', line: 'Line', cond: 'Condition', condBase: 'Large, single · Brand New · no Pack Slip', warnWave: 'The numbers come from the WMS summary call. After submitting, WMS creates the wave and its pick tasks; the result shows here with failures and short SKUs.',
+      trialWave: 'This is the first wave made with this tool. The parameters of the wave call were read from the WMS front-end code and have not succeeded on this computer yet. Try the smallest wave first.', trialTick: 'I know this is the first time and still want this wave',
+      waveEmpty: 'The WMS summary says there is nothing to wave here; someone may have just waved it. Everything was read again.', waving: 'Submitted, waiting for WMS to build the wave', resWave: 'Wave result', waveNo: 'Wave #', waved: 'Waved', waveFail: 'Failed', lack: 'Short SKUs', waveUnknown: 'Submitted, but no new wave showed up in the history within 30 seconds. Check Wave History before trying again.',
+      logEmpty: 'No actions yet.', logOnly: 'kept on this computer only', cTime: 'Time', cOp: 'Action', cWhat: 'What', cRes: 'Result', opPrio: 'Priority', opUndo: 'Undo', opWave: 'Wave', allOk: 'all OK',
+      sHot: 'HOT lines (comma separated)', sSingle: 'A task counts as single-SKU up to this many SKUs', sThird: 'Remaining overdue and HOT tasks go before the others (Normal, the others Low). Untick for the reverse', sQty: 'Products QTY thresholds for waves (largest first, comma separated)', sSplit: 'Lines waved separately for C and NC (as "Carrier / Line", comma separated)', save: 'Save', reset: 'Defaults',
+      busy: 'Working, please wait',
+      tabPicker: 'Pickers', tabCarrier: 'Carrier staffing', people: 'people', pickersToday: 'Pickers today', withWork: 'still have tasks waiting or in progress', doneToday: 'Done today', visits: 'location visits', ran: 'made', toRun: 'still to make',
+      sortTip: 'Click to sort by this column, click again to reverse', copy: 'Copy', copied: 'Copied', copyFail: 'Not copied', assignedLeft: 'Assigned, not finished', notAssigned: 'Not assigned to anyone', eachPicker: 'Each picker', pickerSub: 'click a column header to sort, click again to reverse · click a row for his tasks (open and done today) · names can be selected and copied', cStart: 'Start', cEnd: 'End', cUsed: 'Time used', uMin: 'min', uHr: 'h', soFar: '{n} so far', soFarTip: 'Still picking: from start until now', doneSec: 'Done today ({n}, latest first)', cFirst: 'Start time', sinceTip: 'Start time of his first pick task today', sinceNote: 'Start time = start of his first pick task today.', other: 'other',
+      cClaimed: 'Taken today', byCarrier: 'By carrier (tasks)', cDone: 'Done today', cPicking: 'Picking', cLeft: 'Still to pick', cVisits: 'Location visits', cRan: 'made', cToRun: 'to make', unassignedRow: 'Unassigned (no picker yet)', subtotalRow: 'Subtotal ({n} pickers)', totalRow: 'Total (subtotal + unassigned)',
+      visitNote: 'Location visits: a task counts one visit per location it goes to; two tasks going to the same location count once each. Single-location tasks count 1; for the others the detail is read once per task and kept on this computer.',
+      visitLoading: 'Reading pick details', visitFail: 'the locations of {n} tasks could not be read and are not counted', doneNote: 'Done today = tasks created and finished today.',
+      leftOf: 'not finished', inWork: 'working', noOne: 'nobody on it', fewest: 'Line with the most orders per picker', perHead: 'per picker', carrierTitle: 'Picking effort per carrier and line', carrierSub: '"Working" = pickers who hold a task of this line that is waiting or in progress',
+      cUnassigned: 'Unassigned', cAwait: 'Awaiting', tasksOrders: 'tasks / orders', cWorkers: 'Working', cPerHead: 'Awaiting orders per picker', cWho: 'Who (awaiting tasks held)', more: '{n} more', carrierNote: 'Unassigned tasks have no picker and are not counted under "working". One picker can be on several lines.'
+    }
+  };
+
+  function readJson(key, dflt) { try { var v = JSON.parse(localStorage.getItem(key) || 'null'); return v == null ? dflt : v; } catch (e) { return dflt; } }
+  function writeJson(key, v) { try { localStorage.setItem(key, JSON.stringify(v)); } catch (e) { /* private mode */ } }
+  function cleanRules(r) {
+    r = r || {};
+    function list(v, d) { return Array.isArray(v) && v.length ? v.map(function (x) { return String(x).trim(); }).filter(Boolean) : d.slice(); }
+    function num(v, d) { v = +v; return v > 0 ? v : d; }
+    var qty = (Array.isArray(r.waveQty) ? r.waveQty : DEFAULT_RULES.waveQty).map(Number).filter(function (n) { return n >= 2; }).sort(function (a, b) { return b - a; });
+    return { hotLines: list(r.hotLines, DEFAULT_RULES.hotLines), singleSkuMax: Math.round(num(r.singleSkuMax, DEFAULT_RULES.singleSkuMax)), thirdFirst: r.thirdFirst !== false,
+      includeDown: r.includeDown !== false, waveQty: qty.length ? qty.filter(function (n, i) { return qty.indexOf(n) === i; }) : DEFAULT_RULES.waveQty.slice(), split: Array.isArray(r.split) ? list(r.split, []) : DEFAULT_RULES.split.slice() };
+  }
+  /* Phone: a narrow screen. WMS fixes its page width at 1200, so a phone shrinks everything to about a third.
+     While the panel is open the page is switched to the device width and the panel uses a phone layout; closing puts the WMS width back.
+     localStorage wms2cAssistant.phone = 1 / 0 forces it on or off (for testing). */
+  var PHONE = (function () {
+    try { var f = localStorage.getItem('wms2cAssistant.phone'); if (f === '1' || f === '0') return f === '1'; } catch (e) { /* private mode */ }
+    return Math.min(screen.width, screen.height) <= 500;
+  })();
+  var TAB_SHORT = { board: 'Dashboard', prio: 'Priority', wave: 'Waves', picker: 'Pickers', carrier: 'Carriers', log: 'Log' };
+  var MORE = 6;   // phone: tasks shown per group before "show more"
+  var vpSaved = null;
+  function phoneViewport(on) {
+    if (!PHONE) return;
+    var metas = [].slice.call(document.querySelectorAll('meta[name="viewport"]'));
+    if (on) {
+      if (vpSaved) return;
+      if (!metas.length) { var m = document.createElement('meta'); m.setAttribute('name', 'viewport'); m.setAttribute('data-wms2c', '1'); (document.head || document.documentElement).appendChild(m); metas = [m]; }
+      vpSaved = metas.map(function (x) { return { el: x, content: x.getAttribute('content') }; });
+      metas.forEach(function (x) { x.setAttribute('content', 'width=device-width, initial-scale=1, viewport-fit=cover'); });
+    } else if (vpSaved) {
+      vpSaved.forEach(function (x) { if (x.el.getAttribute('data-wms2c')) x.el.parentNode && x.el.parentNode.removeChild(x.el); else x.el.setAttribute('content', x.content || ''); });
+      vpSaved = null;
+    }
+  }
+  var prefs = readJson(PREF_KEY, {});
+  var S = {
+    open: false, lang: prefs.lang || (/^zh/i.test(navigator.language || '') ? 'zh' : 'en'), tab: 'board', rules: cleanRules(prefs.rules),
+    wh: null, busy: false, loading: false, error: '', notice: '', authLost: false,
+    prio: null,          // { at, tasks }
+    people: null,        // { at, tasks, seq } for the picker and carrier tabs
+    visit: null,         // { key, map: taskId -> number of locations, fail, todo, done }
+    openPicker: '', openCarrier: {},
+    pkSort: prefs.pkSort && prefs.pkSort.key ? { key: String(prefs.pkSort.key), dir: prefs.pkSort.dir === 1 ? 1 : -1 } : { key: 'leftOrders', dir: -1 },
+    unsel: {}, collapsed: {}, showRest: false, more: {}, ruleOpen: false,
+    wave: null,          // { at, groups, sugs, today, known }
+    trial: readJson(TRIAL_KEY, {}), log: readJson(LOG_KEY, []), pending: null, dlg: ''
+  };
+
+  function t(k, n) { var s = (TEXT[S.lang] && TEXT[S.lang][k]) || TEXT.en[k] || k; return n == null ? s : s.replace('{n}', n); }
+  function colon() { return S.lang === 'zh' ? '：' : ': '; }
+  function stop() { return S.lang === 'zh' ? '。' : '.'; }
+  function savePrefs() { writeJson(PREF_KEY, { lang: S.lang, rules: S.rules, pkSort: S.pkSort }); }
+  function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function fmt(n) { return Number(n || 0).toLocaleString('en-US'); }
+  function pad(n) { return (n < 10 ? '0' : '') + n; }
+  function merge(a, b) { var o = {}; [a, b].forEach(function (x) { Object.keys(x || {}).forEach(function (k) { o[k] = x[k]; }); }); return o; }
+  function nowIn(tz, at) {
+    try {
+      var parts = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(at || new Date());
+      var o = {}; parts.forEach(function (p) { o[p.type] = p.value; });
+      return { date: o.year + '-' + o.month + '-' + o.day, hour: (+o.hour) % 24, minute: +o.minute };
+    } catch (e) {
+      var d = at || new Date();
+      return { date: d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()), hour: d.getHours(), minute: d.getMinutes() };
+    }
+  }
+  function shiftDate(s, n) { var d = new Date(s + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
+  function whClock(at) { var n = nowIn(S.wh ? S.wh.tz : 'America/New_York', new Date(at)); return pad(n.hour) + ':' + pad(n.minute); }
+  function carrierColor(name) { return /fedex/i.test(name) ? '#6d28d9' : /ups/i.test(name) ? '#9a6324' : /usps/i.test(name) ? '#2563eb' : '#475467'; }
+  function same(a, b) { return String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase(); }
+
+  /* ---------- API ---------- */
+  function token() { var m = document.cookie.match(/(?:^|;\s*)lb_token=([^;]+)/); return m ? decodeURIComponent(m[1]) : ''; }
+  function apiRaw(method, url, body) {
+    if (VIEW_ONLY && (!url || url === U.adjust || url === U.execute)) return Promise.reject(new Error(t('voNote')));
+    var tok = token();
+    if (!tok) { S.authLost = true; return Promise.reject(new Error(t('signIn'))); }
+    return fetch(url, {
+      method: method, credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: tok, 'Accept-Language': 'en-US' },   // en-US so labels such as "Yes" come back in one language
+      body: body ? JSON.stringify(body) : undefined
+    }).then(function (r) {
+      if (r.status === 401 || r.status === 403) { S.authLost = true; throw new Error(t('signIn')); }
+      return r.json().catch(function () { throw new Error('HTTP ' + r.status); });
+    }).then(function (j) {
+      if (!j || j.success === false) {
+        var msg = (j && (j.errorMsg || j.message)) || 'Request failed';
+        if (j && /401|token|login|unauthor/i.test(String(j.errorCode || '') + ' ' + msg)) { S.authLost = true; msg = t('signIn'); }
+        var trace = /<traceId:([0-9a-f]+)/i.exec(String(msg));
+        throw new Error(String(msg).replace(/<traceId.*$/, '').trim() + (j && j.errorCode ? ' [' + j.errorCode + ']' : '') + (trace ? ' traceId ' + trace[1] : ''));
+      }
+      return j;
+    });
+  }
+  function api(method, url, body) { return apiRaw(method, url, body).then(function (j) { return j.data; }); }
+  function pool(tasks, n) {
+    return new Promise(function (resolve, reject) {
+      var i = 0, active = 0, done = 0, failed = null;
+      function next() {
+        if (done === tasks.length) return failed ? reject(failed) : resolve();
+        while (active < n && i < tasks.length) {
+          active++;
+          tasks[i++]().then(null, function (e) { failed = failed || e; }).then(function () { active--; done++; next(); });
+        }
+      }
+      next();
+    });
+  }
+  function loadWh() {
+    return api('GET', U.wh).then(function (w) { return { id: String(w.id), code: w.code || w.name || '', tz: w.warehouseTimeZone || w.timezone || 'America/New_York' }; });
+  }
+
+  /* ---------- picking tasks and the priority rule ---------- */
+  function normTask(x) {
+    var cur = String(x.priorityLabel || 'NORMAL').trim();
+    return {
+      id: String(x.id), code: x.code || '', wave: x.sourceCode || '', status: x.taskStatus, statusLabel: x.taskStatusLabel || x.taskStatus,
+      orders: +x.orderNum || 0, skus: +x.itemClassNum || 0, carrier: x.wmsCarrierName || '', line: x.wmsLineName || '', zone: x.warehouseAreaCodes || '', level: x.locationTypeLabel || '',
+      picker: (x.assignee && x.assignee.username) || '', worker: (x.worker && x.worker.username) || '', single: x.category === 'SINGLE_LOCATION', start: x.startPickTime || x._startPickTime || '', end: x.endPickTime || x._endPickTime || '',
+      over: x.overtimeStrLabel === 'Yes', cur: RANK[cur] == null ? 'NORMAL' : cur,
+      eligible: !x.agvType && (!x.pickTaskType || x.pickTaskType === 'NORMAL')     // WMS itself leaves AGV and urgent picking tasks out of Adjust priority
+    };
+  }
+  function fetchTasks(wh) {
+    var day = nowIn(wh.tz).date;
+    var base = { itemSizeType: 'LARGE', pageSize: PAGE_PICK, createStartTime: shiftDate(day, -7) + ' 00:00:00', createEndTime: day + ' 23:59:59', sourceCodeMode: 'exact', clearLocationFlag: null, operateSymbol: '>=' };
+    function all(status) {
+      var out = [];
+      function page(p) {
+        return apiRaw('POST', U.pickPage, merge(base, { currentPage: p, pickTaskStatus: status })).then(function (j) {
+          var rows = j.data || [];
+          out = out.concat(rows);
+          return (out.length < +j.totalCount && rows.length && p < 40) ? page(p + 1) : out;
+        });
+      }
+      return page(1);
+    }
+    return Promise.all([all('OBTAINED'), all('CREATED')]).then(function (r) { return r[0].concat(r[1]).map(normTask); });
+  }
+  function density(x) { return x.orders / Math.max(1, x.skus); }
+  function isHot(x) { return S.rules.hotLines.some(function (h) { return same(h, x.line); }); }
+  /* The rule (2026-11-28), highest first:
+       1 overdue and single-SKU          -> Very Urgent
+       2 the other single-SKU tasks      -> Urgent
+       3 remaining overdue, and HOT line -> Normal   (or Low when rules.thirdFirst is off)
+       4 everything else                 -> Low      (or Normal when rules.thirdFirst is off)
+     Low Priority is the lowest level in WMS, below Normal. */
+  function suggest(x) {
+    var hot = isHot(x), one = x.skus <= S.rules.singleSkuMax, why = [];
+    if (x.over) why.push(['over', t('overdue')]);
+    if (hot) why.push(['hot', t('hot')]);
+    if (one && x.over) return { to: 'VERY_URGENT', why: [['over', t('overdue')], ['dense', t('whySingle', x.skus)]] };
+    if (one) return { to: 'URGENT', why: (hot ? [['hot', t('hot')]] : []).concat([['dense', t('whySingle', x.skus)]]) };
+    if (x.over || hot) return { to: S.rules.thirdFirst ? 'NORMAL' : 'TRIVIAL', why: why.concat([['thin', t('whyMulti', x.skus)]]) };
+    return { to: S.rules.thirdFirst ? 'TRIVIAL' : 'NORMAL', why: [['thin', t('whyOther', x.skus)]] };
+  }
+  /* Every eligible task whose level differs from the rule, with its direction. */
+  function changes() {
+    if (!S.prio) return [];
+    return S.prio.tasks.filter(function (x) { return x.eligible; }).map(function (x) {
+      var s = suggest(x);
+      return { task: x, to: s.to, why: s.why, dir: RANK[s.to] > RANK[x.cur] ? 'up' : RANK[s.to] < RANK[x.cur] ? 'down' : '' };
+    }).filter(function (c) { return c.dir; }).sort(function (a, b) {
+      return (b.task.over - a.task.over) || (a.task.skus - b.task.skus) || (b.task.orders - a.task.orders);
+    });
+  }
+  function isSel(c) { return !S.unsel[c.task.id] && (c.dir !== 'down' || S.rules.includeDown); }
+  function groupsOf(list) {
+    var g = [];
+    LEVELS.forEach(function (lv, i) {
+      var rows = list.filter(function (c) { return c.dir === 'up' && c.to === lv; });
+      if (rows.length) g.push({ key: 'up-' + lv, title: (i === 0 ? t('gUp') : t('gTo')) + ' ' + LNAME[lv], rows: rows });
+    });
+    var down = list.filter(function (c) { return c.dir === 'down'; });
+    if (down.length) g.push({ key: 'down', title: t('gDown'), rows: down, down: true });
+    return g;
+  }
+
+  function loadPrio() {
+    return loadWh().then(function (wh) {
+      whSeen(wh);
+      return fetchTasks(wh).then(function (tasks) { S.prio = { at: Date.now(), tasks: tasks }; });
+    });
+  }
+  function whSeen(wh) {
+    if (S.wh && S.wh.id !== wh.id) { S.prio = null; S.wave = null; S.people = null; S.unsel = {}; S.notice = t('whChanged') + ' ' + wh.code; }
+    S.wh = wh;
+  }
+
+  /* ---------- the pool waiting to be waved ---------- */
+  function condOf(g, extra) {
+    var c = { wmsCarrierId: g.carrierId, lineId: g.lineId, inventoryStatus: 'GENUINE', itemSizeType: 'LARGE', itemNumberType: 'SINGLE', operatorItemNum: 1, packSlipFlag: 'NO' };
+    if (g.attr) c.itemAttribute = g.attr;
+    return merge(c, extra);
+  }
+  /* One group per top-level line of each carrier; lines named in the "split" rule become two groups, C and NC. */
+  function buildGroups(carriers) {
+    var out = [];
+    carriers.forEach(function (c) {
+      var lines = (c.tree || []).filter(function (n) { return String(n.id) !== '0'; });
+      if (!lines.length) lines = [{ id: '0', name: 'All' }];
+      lines.forEach(function (n) {
+        var base = { carrierId: String(c.id), carrierName: c.name, lineId: String(n.id), lineName: n.name, color: carrierColor(c.name), cnt: { q: {} }, sku: { q: {} } };
+        var label = c.name + ' / ' + n.name;
+        if (S.rules.split.some(function (s) { return same(s.replace(/\s*\/\s*/, ' / '), label); })) {
+          out.push(merge(base, { key: c.id + '|' + n.id + '|C', label: label + ' · C', attr: 'NO_AHS', cnt: { q: {} }, sku: { q: {} } }));
+          out.push(merge(base, { key: c.id + '|' + n.id + '|NC', label: label + ' · NC', attr: 'AHS', cnt: { q: {} }, sku: { q: {} } }));
+        } else out.push(merge(base, { key: c.id + '|' + n.id, label: label, attr: null }));
+      });
+    });
+    return out;
+  }
+  function loadWave() {
+    return loadWh().then(function (wh) {
+      whSeen(wh);
+      var day = nowIn(wh.tz).date, ths = S.rules.waveQty, groups = [], today = { n: 0, orders: 0, tasks: 0, more: false }, known = {};
+      return api('GET', U.carriers).then(function (list) {
+        list = list || [];
+        return pool(list.map(function (c) { return function () { return api('GET', U.tree + encodeURIComponent(c.id)).then(function (tree) { c.tree = tree || []; }); }; }), POOL).then(function () { return list; });
+      }).then(function (list) {
+        groups = buildGroups(list);
+        var tasks = [];
+        function count(g, extra, set) { tasks.push(function () { return api('POST', U.count, merge({ currentPage: 1, pageSize: 200 }, condOf(g, extra))).then(function (v) { set(+v || 0); }); }); }
+        groups.forEach(function (g) {
+          count(g, {}, function (v) { g.cnt.all = v; });
+          count(g, { outboundDeadline: 'OVERDUE' }, function (v) { g.cnt.over = v; });
+          ths.forEach(function (th) { count(g, { itemNum: th }, function (v) { g.cnt.q[th] = v; }); });
+          if (ths.indexOf(2) < 0) count(g, { itemNum: 2 }, function (v) { g.cnt.ge2 = v; });
+        });
+        tasks.push(function () {
+          return api('POST', U.waveHist, { currentPage: 1, pageSize: 50, itemSizeType: 'LARGE' }).then(function (rows) {
+            rows = rows || [];
+            rows.forEach(function (r) { known[r.code] = 1; });
+            var mine = rows.filter(function (r) { return String(r.createTime || '').slice(0, 10) === day; });
+            today = { n: mine.length, orders: mine.reduce(function (a, r) { return a + (+r.outboundOrderNum || 0); }, 0), tasks: mine.reduce(function (a, r) { return a + (+r.pickTaskNum || 0); }, 0), more: mine.length === rows.length && rows.length >= 50 };
+          });
+        });
+        return pool(tasks, POOL);
+      }).then(function () {
+        /* Suggested waves: overdue first, then each Products QTY threshold, biggest first within each step. */
+        var sugs = [];
+        groups.forEach(function (g) { if (g.cnt.ge2 == null) g.cnt.ge2 = g.cnt.q[2] || 0; if (g.cnt.over > 0) sugs.push({ g: g, kind: 'over', extra: { outboundDeadline: 'OVERDUE' }, orders: g.cnt.over, step: 0 }); });
+        ths.forEach(function (th, i) { groups.forEach(function (g) { if (g.cnt.q[th] > 0) sugs.push({ g: g, kind: 'qty', th: th, extra: { itemNum: th }, orders: g.cnt.q[th], step: i + 1 }); }); });
+        sugs.sort(function (a, b) { return (a.step - b.step) || (b.orders - a.orders); });
+        return pool(sugs.map(function (s) {
+          return function () { return apiRaw('POST', U.poolPage, merge({ currentPage: 1, pageSize: 1 }, condOf(s.g, s.extra))).then(function (j) { s.skus = +j.totalCount || 0; }); };
+        }), POOL).then(function () { S.wave = { at: Date.now(), groups: groups, sugs: sugs, today: today, known: known }; });
+      });
+    });
+  }
+
+  /* ---------- pickers and carriers: who holds what, what is done, how many locations ---------- */
+  function tabData(tab) { return tab === 'board' ? true : tab === 'wave' ? S.wave : tab === 'prio' ? S.prio : tab === 'log' ? true : S.people; }
+  function fetchByStatus(base, status) {
+    var out = [];
+    function page(p) {
+      return apiRaw('POST', U.pickPage, merge(base, { currentPage: p, pickTaskStatus: status })).then(function (j) {
+        var rows = j.data || [];
+        out = out.concat(rows);
+        return (out.length < +j.totalCount && rows.length && p < 40) ? page(p + 1) : out;
+      });
+    }
+    return page(1);
+  }
+  /* Open tasks (unassigned, awaiting, picking) from the last 7 days as on the page; finished ones only if created today,
+     because WMS rolls unfinished tasks back at midnight, so today's finished tasks were created today. */
+  function loadPeople() {
+    return loadWh().then(function (wh) {
+      whSeen(wh);
+      var day = nowIn(wh.tz).date, common = { itemSizeType: 'LARGE', pageSize: PAGE_PICK, createEndTime: day + ' 23:59:59', sourceCodeMode: 'exact', clearLocationFlag: null, operateSymbol: '>=' };
+      var open = merge(common, { createStartTime: shiftDate(day, -7) + ' 00:00:00' }), today = merge(common, { createStartTime: day + ' 00:00:00' });
+      return Promise.all([fetchByStatus(open, 'CREATED'), fetchByStatus(open, 'OBTAINED'), fetchByStatus(open, 'PICKING'), fetchByStatus(today, 'COMPLETED'), fetchByStatus(today, 'ABNORMAL_COMPLETED')]).then(function (r) {
+        var tasks = [].concat(r[0], r[1], r[2], r[3], r[4]).map(normTask).map(function (x) {
+          x.kind = x.status === 'CREATED' ? 'un' : x.status === 'OBTAINED' ? 'aw' : x.status === 'PICKING' ? 'pk' : 'dn';
+          x.who = x.kind === 'un' ? '' : x.kind === 'aw' ? x.picker : (x.worker || x.picker);
+          return x;
+        });
+        S.people = { at: Date.now(), tasks: tasks, seq: (S.people ? S.people.seq : 0) + 1 };
+        loadVisits(wh, day);
+      });
+    });
+  }
+  /* Location visits per task. Single-location tasks are 1. The others need the pick detail: read once per task, kept in
+     localStorage for the day, so opening the tab again only asks for tasks that are new. Runs after the tab is shown. */
+  function loadVisits(wh, day) {
+    var key = wh.id + '|' + day, saved = readJson(VISIT_KEY, null), seq = S.people.seq;
+    if (!S.visit || S.visit.key !== key) S.visit = { key: key, map: saved && saved.key === key ? saved.map || {} : {}, fail: 0, todo: 0, done: 0 };
+    var v = S.visit, need = S.people.tasks.filter(function (x) { return !x.single && v.map[x.id] == null; });
+    v.todo = need.length; v.done = 0; v.fail = 0;
+    if (!need.length) return;
+    var jobs = need.map(function (x) {
+      return function () {
+        if (!S.people || S.people.seq !== seq) return Promise.resolve();          // a newer read took over
+        return api('POST', U.pickDetail, { pickTaskId: x.id }).then(function (rows) {
+          var seen = {}, n = 0;
+          (rows || []).forEach(function (r) { var c = r && r.location && r.location.code; if (c && !seen[c]) { seen[c] = 1; n++; } });
+          if (n) v.map[x.id] = n; else v.fail++;
+        }, function () { v.fail++; }).then(function () {
+          v.done++;
+          if (v.done % 25 === 0 || v.done === v.todo) { writeJson(VISIT_KEY, { key: v.key, map: v.map }); if (S.open && (S.tab === 'picker') && !S.busy && $ov.hidden) render(); }
+        });
+      };
+    });
+    pool(jobs, VISIT_POOL).then(null, function () { /* each job handles its own failure */ });
+  }
+  function visitsOf(x) { return x.single ? 1 : (S.visit && S.visit.map[x.id]) || 0; }
+  function carrierKind(name) { return /fedex/i.test(name) ? 0 : /ups/i.test(name) ? 1 : 2; }
+
+  /* ---------- reading, with one place for errors ---------- */
+  function refresh() {
+    if (S.tab === 'board') { Board.refresh(); return Promise.resolve(); }
+    if (S.busy || S.loading) return Promise.resolve();
+    S.loading = true; S.error = ''; S.authLost = false; render();
+    return (S.tab === 'wave' ? loadWave() : S.tab === 'prio' ? loadPrio() : loadPeople()).then(null, function (e) { S.error = (e && e.message) || String(e); }).then(function () { S.loading = false; render(); });
+  }
+  /* Before anything is submitted: same warehouse as when the data was read, and data not older than STALE_MS.
+     Otherwise everything is read again and the user is asked to look once more. Resolves true only when it is safe to go on. */
+  function precheck(kind) {
+    var d = kind === 'wave' ? S.wave : S.prio;
+    return loadWh().then(function (wh) {
+      if (!S.wh || wh.id !== S.wh.id) { whSeen(wh); return refresh().then(function () { return false; }); }
+      if (!d || Date.now() - d.at > STALE_MS) { S.notice = t('staleReloaded'); return refresh().then(function () { return false; }); }
+      return true;
+    });
+  }
+  function addLog(entry) {
+    entry.t = Date.now(); entry.wh = S.wh ? S.wh.code : ''; entry.whId = S.wh ? S.wh.id : '';
+    S.log.unshift(entry);
+    if (S.log.length > LOG_KEEP) S.log.length = LOG_KEEP;
+    writeJson(LOG_KEY, S.log);
+  }
+  function fail(e) { S.busy = false; S.error = (e && e.message) || String(e); closeDlg(); render(); }
+
+  /* ---------- priority: confirm, submit, check ---------- */
+  function trialPrio() { return !S.trial.prio; }
+  function askPrio() {
+    if (S.busy || S.loading) return;
+    precheck('prio').then(function (ok) {
+      if (!ok) return;
+      var items = changes().filter(isSel).map(function (c) { return { id: c.task.id, code: c.task.code, from: c.task.cur, to: c.to }; });
+      if (!items.length) return;
+      if (trialPrio()) items = items.slice(0, 1);
+      S.pending = { type: 'prio', items: items };
+      openDlg(prioDlg(t('dlgPrio'), items, trialPrio()));
+    }).then(null, fail);
+  }
+  function askUndo() {
+    if (S.busy || S.loading) return;
+    var last = S.log.filter(function (e) { return e.type === 'prio' && !e.undone && e.res && e.res.ok > 0 && S.wh && e.whId === S.wh.id; })[0];
+    if (!last) { S.notice = t('undoNone'); render(); return; }
+    S.loading = true; render();
+    loadPrio().then(function () {
+      S.loading = false;
+      var byId = {};
+      S.prio.tasks.forEach(function (x) { byId[x.id] = x; });
+      var items = last.items.filter(function (it) { return byId[it.id] && byId[it.id].cur === it.to && it.from !== it.to; }).map(function (it) { return { id: it.id, code: it.code, from: it.to, to: it.from }; });
+      if (!items.length) { S.notice = t('undoNone'); render(); return; }
+      S.pending = { type: 'undo', items: items, entry: last.t };
+      render(); openDlg(prioDlg(t('dlgUndo'), items, false, t('undoSkip')));
+    }).then(null, function (e) { S.loading = false; fail(e); });
+  }
+  function prioDlg(title, items, trial, extra) {
+    var by = {}, rows = '';
+    items.forEach(function (it) { by[it.to] = (by[it.to] || 0) + 1; });
+    LEVELS.forEach(function (lv) { if (by[lv]) rows += '<dt>→ ' + chip(lv) + '</dt><dd>' + by[lv] + ' ' + esc(t('tasks')) + '</dd>'; });
+    return '<h3>' + esc(title) + '</h3><dl><dt>' + esc(t('wh')) + '</dt><dd>' + esc(S.wh.code) + '</dd>' + rows + '<dt>' + esc(t('total')) + '</dt><dd>' + items.length + ' ' + esc(t('tasks')) + '</dd></dl>' +
+      (trial ? '<div class="warn">' + esc(t('oneTask')) + colon() + '<b>' + esc(items[0].code) + '</b> ' + chip(items[0].from) + ' → ' + chip(items[0].to) + '</div>' : '') +
+      '<div class="warn">' + esc(t('warnPrio')) + (extra ? ' ' + esc(extra) : '') + ' ' + esc(t('excluded')) + stop() + '</div>' +
+      '<div class="ft"><button class="btn" data-act="dlg-close">' + esc(t('cancel')) + '</button><button class="btn pri" data-act="prio-go">' + esc(t('submit')) + '</button></div>';
+  }
+  function goPrio() {
+    var p = S.pending;
+    if (!p || S.busy || (p.type !== 'prio' && p.type !== 'undo')) return;
+    S.pending = null; S.busy = true; closeDlg(); render();
+    var wasTrial = p.type === 'prio' && trialPrio(), err = '', sent = 0;
+    loadWh().then(function (wh) {
+      if (wh.id !== S.wh.id) { whSeen(wh); throw new Error(t('whChanged') + ' ' + wh.code); }
+      var calls = [];
+      LEVELS.forEach(function (lv) {
+        var ids = p.items.filter(function (it) { return it.to === lv; }).map(function (it) { return it.id; });
+        for (var i = 0; i < ids.length; i += CHUNK) calls.push({ pickIdList: ids.slice(i, i + CHUNK), priority: SEND[lv] });
+      });
+      /* one call after another; the first failure stops the rest */
+      return calls.reduce(function (chain, body) {
+        return chain.then(function () { return err ? null : api('POST', U.adjust, body).then(function () { sent += body.pickIdList.length; }, function (e) { err = (e && e.message) || String(e); }); });
+      }, Promise.resolve());
+    }).then(function () { return loadPrio(); }).then(function () {
+      var byId = {}, res = { ok: 0, mismatch: 0, gone: 0 };
+      S.prio.tasks.forEach(function (x) { byId[x.id] = x; });
+      p.items.forEach(function (it) { var x = byId[it.id]; if (!x) res.gone++; else if (x.cur === it.to) res.ok++; else res.mismatch++; });
+      if (wasTrial) { if (!err && res.ok === 1) { S.trial.prio = true; writeJson(TRIAL_KEY, S.trial); S.notice = t('trialOk'); } else if (!err) S.notice = t('trialBad'); }
+      if (p.type === 'undo') S.log.forEach(function (e) { if (e.t === p.entry) e.undone = true; });
+      addLog({ type: p.type, items: p.items, sent: sent, res: res, err: err });
+      S.busy = false;
+      render();
+      openDlg('<h3>' + esc(t('resPrio')) + '</h3><dl><dt>' + esc(t('sent')) + '</dt><dd>' + sent + ' / ' + p.items.length + '</dd><dt>' + esc(t('verified')) + '</dt><dd>' + res.ok + '</dd>' +
+        (res.mismatch ? '<dt>' + esc(t('mismatch')) + '</dt><dd class="bad">' + res.mismatch + '</dd>' : '') + (res.gone ? '<dt>' + esc(t('gone')) + '</dt><dd>' + res.gone + '</dd>' : '') +
+        (err ? '<dt>' + esc(t('failed')) + '</dt><dd class="bad">' + esc(err) + '</dd>' : '') + '</dl><div class="ft"><button class="btn pri" data-act="dlg-close">' + esc(t('ok')) + '</button></div>');
+    }).then(null, fail);
+  }
+
+  /* ---------- wave: preview with the WMS summary, confirm, submit, wait for the result ---------- */
+  function sugLabel(s) { return s.kind === 'over' ? t('overdue') : t('qty', s.th); }
+  function askWave(i) {
+    if (S.busy || S.loading || !S.wave) return;
+    var key = S.wave.sugs[i] && (S.wave.sugs[i].g.key + '|' + S.wave.sugs[i].kind + '|' + (S.wave.sugs[i].th || ''));
+    precheck('wave').then(function (ok) {
+      if (!ok) return;
+      var s = S.wave.sugs.filter(function (x) { return x.g.key + '|' + x.kind + '|' + (x.th || '') === key; })[0];
+      if (!s) return;
+      S.busy = true; render();
+      var cond = merge(condOf(s.g, s.extra), { endOrderCreateTime: null });
+      return api('POST', U.summaryAll, cond).then(function (sum) {
+        S.busy = false;
+        var ids = (sum && sum.resultIds) || [];
+        if (!ids.length) { S.notice = t('waveEmpty'); return refresh(); }
+        var orders = +sum.orderNum || 0, first = !S.trial.wave;
+        S.pending = { type: 'wave', sug: s, cond: cond, ids: ids, orders: orders, needTick: first && orders > TRIAL_SOFT_MAX };
+        render();
+        openDlg('<h3>' + esc(t('dlgWave')) + '</h3><dl><dt>' + esc(t('wh')) + '</dt><dd>' + esc(S.wh.code) + '</dd><dt>' + esc(t('line')) + '</dt><dd>' + esc(s.g.label) + '</dd>' +
+          '<dt>' + esc(t('cond')) + '</dt><dd>' + esc(sugLabel(s)) + ' · ' + esc(t('condBase')) + '</dd><dt>SKU</dt><dd>' + fmt(ids.length) + '</dd><dt>' + esc(t('cOrders')) + '</dt><dd>' + fmt(orders) + '</dd></dl>' +
+          (first ? '<div class="warn">' + esc(t('trialWave')) + (S.pending.needTick ? '<label class="ck"><input type="checkbox" data-bind="tick"> ' + esc(t('trialTick')) + '</label>' : '') + '</div>' : '') +
+          '<div class="warn">' + esc(t('warnWave')) + '</div>' +
+          '<div class="ft"><button class="btn" data-act="dlg-close">' + esc(t('cancel')) + '</button><button class="btn pri" data-act="wave-go"' + (S.pending.needTick ? ' disabled' : '') + '>' + esc(t('submitWave')) + '</button></div>');
+      });
+    }).then(null, fail);
+  }
+  function goWave() {
+    var p = S.pending;
+    if (!p || p.type !== 'wave' || S.busy) return;
+    S.pending = null; S.busy = true; S.notice = t('waving') + '…'; closeDlg(); render();
+    var known = S.wave.known, g = p.sug.g, started = Date.now();
+    loadWh().then(function (wh) {
+      if (wh.id !== S.wh.id) { whSeen(wh); throw new Error(t('whChanged') + ' ' + wh.code); }
+      /* same body as the page's "Wave All": the search condition plus the result ids the summary returned */
+      return api('POST', U.execute, { conditionInfo: p.cond, inventoryStatus: 'GENUINE', itemNumberType: 'SINGLE', itemSizeType: 'LARGE', resultIds: p.ids, wmsCarrierId: g.carrierId, lineId: g.lineId });
+    }).then(function () {
+      function look(n) {
+        return api('POST', U.waveHist, { currentPage: 1, pageSize: 50, itemSizeType: 'LARGE' }).then(function (rows) {
+          var mine = (rows || []).filter(function (r) { return !known[r.code] && same(r.wmsCarrierName, g.carrierName) && (!r.wmsLineName || same(r.wmsLineName, g.lineName)); })[0];
+          if (mine && mine.waveStatus === 'FINISH') return mine;
+          if (n >= WAVE_POLL_MAX) return mine || null;
+          return new Promise(function (res) { setTimeout(res, WAVE_POLL_MS); }).then(function () { return look(n + 1); });
+        });
+      }
+      return look(1);
+    }).then(function (w) {
+      S.trial.wave = true; writeJson(TRIAL_KEY, S.trial);
+      var res = w ? { code: w.code, ok: +w.outboundOrderNum || 0, fail: +w.failOrderNum || 0, lack: +w.lackSkuNum || 0, tasks: +w.pickTaskNum || 0, done: w.waveStatus === 'FINISH' } : null;
+      addLog({ type: 'wave', label: g.label, cond: sugLabel(p.sug), skus: p.ids.length, orders: p.orders, res: res, secs: Math.round((Date.now() - started) / 1000) });
+      S.busy = false; S.notice = '';
+      return refresh().then(function () {
+        openDlg('<h3>' + esc(t('resWave')) + '</h3>' + (res ? '<dl><dt>' + esc(t('waveNo')) + '</dt><dd>' + esc(res.code) + '</dd><dt>' + esc(t('waved')) + '</dt><dd>' + fmt(res.ok) + ' ' + esc(t('orders')) + ' · ' + fmt(res.tasks) + ' ' + esc(t('pickTasks')) + '</dd>' +
+          '<dt>' + esc(t('waveFail')) + '</dt><dd' + (res.fail ? ' class="bad"' : '') + '>' + fmt(res.fail) + ' ' + esc(t('orders')) + '</dd><dt>' + esc(t('lack')) + '</dt><dd>' + fmt(res.lack) + '</dd></dl>' : '<div class="warn">' + esc(t('waveUnknown')) + '</div>') +
+          '<div class="ft"><button class="btn pri" data-act="dlg-close">' + esc(t('ok')) + '</button></div>');
+      });
+    }).then(null, function (e) {
+      addLog({ type: 'wave', label: g.label, cond: sugLabel(p.sug), skus: p.ids.length, orders: p.orders, err: (e && e.message) || String(e) });
+      S.notice = ''; fail(e);
+    });
+  }
+
+  /* ---------- DOM ---------- */
+  var host = document.createElement('div');
+  host.id = HOST_ID;
+  var root = host.attachShadow({ mode: 'open' });
+  root.innerHTML = '<style>' + css() + '</style><button class="fab" data-act="open" hidden></button><div class="panel" hidden><div class="hd"></div><div class="tabs"></div><div class="body"></div><div class="bwrap" hidden></div><div class="foot" hidden></div></div><div class="ov" hidden><div class="dlg"></div></div>';
+  (document.body || document.documentElement).appendChild(host);
+  var $fab = root.querySelector('.fab'), $panel = root.querySelector('.panel'), $hd = root.querySelector('.hd'), $tabs = root.querySelector('.tabs'), $body = root.querySelector('.body'), $ov = root.querySelector('.ov'), $dlg = root.querySelector('.dlg'), $bwrap = root.querySelector('.bwrap');
+  var $foot = root.querySelector('.foot');
+  if (VIEW_ONLY) $panel.classList.add('vonly');
+  if (PHONE) [$fab, $panel, $ov].forEach(function (x) { x.classList.add('ph'); });
+  /* The dashboard tab: its element stays mounted, the tab only shows or hides it. */
+  var Board = createBoard(S.lang, {
+    header: function () { if (S.open && S.tab === 'board') render(); },
+    status: function () { var el = $hd.querySelector('.bstatus'); if (el && S.tab === 'board') el.innerHTML = Board.statusHtml(); }
+  });
+  $bwrap.appendChild(Board.el);
+
+  function chip(lv) { return '<span class="p ' + LCLS[lv] + '">' + LNAME[lv] + '</span>'; }
+  function dot(c) { return '<i class="cd" style="background:' + c + '"></i>'; }
+  function openDlg(html) { S.dlg = html; $dlg.innerHTML = html; $ov.hidden = false; }
+  function closeDlg() { S.dlg = ''; $ov.hidden = true; }
+  function renderFab() { $fab.hidden = S.open || /#\/login/.test(location.hash) || !token(); $fab.textContent = t('fab'); $fab.title = t('fabTip'); placeFab(); }
+  function render() {
+    renderFab();
+    if (!S.open) return;
+    var onBoard = S.tab === 'board', d = S.tab === 'log' || onBoard ? null : tabData(S.tab), wh = onBoard ? (Board.wh() || S.wh) : S.wh;
+    var autoOpts = [[30, '30 s'], [60, '1 min'], [300, '5 min'], [0, t('off')]].map(function (o) { return '<option value="' + o[0] + '"' + (Board.autoSec() === o[0] ? ' selected' : '') + '>' + esc(o[1]) + '</option>'; }).join('');
+    if (PHONE) $hd.innerHTML = '<div class="r1"><div class="ttl">' + esc(t('titleS')) + '</div>' + (wh ? '<span class="wh">' + esc(wh.code) + '</span>' : '') + '<span class="grow"></span>' +
+      '<button class="btn pri" data-act="refresh"' + (S.busy || S.loading ? ' disabled' : '') + '>' + esc(t('refresh')) + '</button><button class="btn x" data-act="close" title="' + esc(t('close')) + '">✕</button></div>' +
+      '<div class="r2">' + (onBoard ? '<span class="muted bstatus">' + Board.statusHtml() + '</span><select data-bind="board-auto" title="' + esc(t('auto')) + '">' + autoOpts + '</select>' :
+        '<span class="muted">' + (S.loading ? esc(t('loading')) + '…' : d ? esc(t('readAt')) + ' ' + whClock(d.at) + ' · ' + esc(t('onDemand')) : esc(t('onDemand'))) + '</span><button class="btn sm" data-act="rules">' + esc(t('rules')) + '</button>') +
+      '<button class="btn sm" data-act="lang">' + (S.lang === 'zh' ? 'EN' : '中文') + '</button></div>';
+    else
+    $hd.innerHTML = '<div class="ttl">' + esc(t('title')) + '</div>' + (wh ? '<span class="wh">' + esc(wh.code) + '</span>' : '') + (VIEW_ONLY ? '<span class="vo" title="' + esc(t('voNote')) + '">' + esc(t('vo')) + '</span>' : '') +
+      (onBoard ? '<label class="muted">' + esc(t('auto')) + '<select data-bind="board-auto">' + autoOpts + '</select></label><span class="muted bstatus">' + Board.statusHtml() + '</span>' : '<span class="muted">' + (S.loading ? esc(t('loading')) + '…' : d ? esc(t('readAt')) + ' ' + whClock(d.at) + '（' + esc(t('whTime')) + '）· ' + esc(t('onDemand')) : esc(t('onDemand'))) + '</span>') +
+      '<button class="btn pri" data-act="refresh"' + (S.busy || S.loading ? ' disabled' : '') + '>' + esc(t('refresh')) + '</button><span class="grow"></span>' +
+      '<button class="btn" data-act="rules">' + esc(t('rules')) + '</button><button class="btn" data-act="lang">' + (S.lang === 'zh' ? 'EN' : '中文') + '</button><button class="btn" data-act="close" title="' + esc(t('close')) + '">✕</button>';
+    $tabs.innerHTML = [['board', 'tabBoard'], ['prio', 'tabPrio'], ['wave', 'tabWave'], ['picker', 'tabPicker'], ['carrier', 'tabCarrier'], ['log', 'tabLog']].filter(function (x) { return !VIEW_ONLY || x[0] !== 'log'; }).map(function (x) { return '<div class="tab' + (S.tab === x[0] ? ' on' : '') + '" data-act="tab" data-id="' + x[0] + '">' + esc(PHONE && S.lang !== 'zh' ? TAB_SHORT[x[0]] : t(x[1])) + '</div>'; }).join('');
+    if (PHONE) { var onTab = $tabs.querySelector('.tab.on'); if (onTab) $tabs.scrollLeft = Math.max(0, onTab.offsetLeft - 70); }
+    $foot.hidden = true;
+    $body.hidden = onBoard; $bwrap.hidden = !onBoard; Board.setActive(onBoard);
+    if (onBoard) return;
+    var top = (S.error ? '<div class="msg bad">' + esc(S.error) + '</div>' : '') + (S.notice ? '<div class="msg warnbox">' + esc(S.notice) + '</div>' : '') + (S.busy ? '<div class="msg info">' + esc(t('busy')) + '…</div>' : '');
+    $body.innerHTML = top + (S.tab === 'log' ? logView() : !d ? '<div class="empty">' + esc(S.loading ? t('loading') + '…' : t('notRead')) + '</div>' : S.tab === 'wave' ? waveView() : S.tab === 'picker' ? pickerView() : S.tab === 'carrier' ? carrierView() : prioView());
+    if (PHONE && S.tab === 'prio' && d) { $foot.innerHTML = prioFoot(); $foot.hidden = false; }
+  }
+  function kpi(k, v, s, cls) { return '<div class="kpi' + (cls ? ' ' + cls : '') + '"><div class="k">' + esc(k) + '</div><div class="v">' + v + '</div><div class="s">' + (s || '&nbsp;') + '</div></div>'; }
+  function dis() { return S.busy || S.loading ? ' disabled' : ''; }
+
+  function prioView() {
+    var tasks = S.prio.tasks, el = tasks.filter(function (x) { return x.eligible; }), aw = tasks.filter(function (x) { return x.status === 'OBTAINED'; }), un = tasks.filter(function (x) { return x.status === 'CREATED'; });
+    function sum(a) { return a.reduce(function (s, x) { return s + x.orders; }, 0); }
+    var pickers = {}, list = changes(), sel = list.filter(isSel), groups = groupsOf(list), trial = trialPrio();
+    aw.forEach(function (x) { if (x.picker) pickers[x.picker] = 1; });
+    var one = function (x) { return x.skus <= S.rules.singleSkuMax; };
+    var topLow = el.filter(function (x) { return one(x) && x.over && x.cur !== 'VERY_URGENT'; }).length, singleLow = el.filter(function (x) { return one(x) && !x.over && RANK[x.cur] < RANK.URGENT; }).length;
+    var last = S.log.filter(function (e) { return e.type === 'prio' || e.type === 'undo'; })[0];
+    var h = '<div class="kpis">' +
+      kpi(t('await'), fmt(aw.length) + ' ' + esc(t('tasks')), fmt(sum(aw)) + ' ' + esc(t('orders')) + ' · ' + Object.keys(pickers).length + ' ' + esc(t('pickers'))) +
+      kpi(t('unassigned'), fmt(un.length) + ' ' + esc(t('tasks')), fmt(sum(un)) + ' ' + esc(t('orders'))) +
+      kpi(t('mustFirst'), fmt(topLow) + ' ' + esc(t('tasks')), esc(t('singleLow')) + ' ' + fmt(singleLow) + ' ' + esc(t('tasks')), topLow ? 'bad' : '') +
+      kpi(t('toChange'), fmt(list.length) + ' ' + esc(t('tasks')), esc(t('restOk')) + ' ' + fmt(el.length - list.length), 'act') + '</div>';
+    var third = S.rules.thirdFirst ? 'NORMAL' : 'TRIVIAL', fourth = S.rules.thirdFirst ? 'TRIVIAL' : 'NORMAL';
+    if (PHONE) return h + prioPhone(el, list, sel, groups, trial, third, fourth);
+    h += '<div class="card"><div class="rule"><b>' + esc(t('curRule')) + '</b><i>' + chip('VERY_URGENT') + ' ' + esc(t('rule1', S.rules.singleSkuMax)) + '</i><i>' + chip('URGENT') + ' ' + esc(t('rule2', S.rules.singleSkuMax)) + '</i><i>' +
+      chip(third) + ' ' + esc(t('rule3')) + ' ' + esc(S.rules.hotLines.join(' / ')) + '</i><i>' + chip(fourth) + ' ' + esc(t('rule4')) + '</i><button class="btn" data-act="rules">' + esc(t('editRule')) + '</button></div>' +
+      (VIEW_ONLY ? '<div class="bar"><span class="vo">' + esc(t('vo')) + '</span><span class="muted">' + esc(t('voNote')) + '</span></div></div>' : (trial && sel.length ? '<div class="trial">' + esc(t('trialPrio')) + '</div>' : '') +
+      '<div class="bar"><button class="btn pri big" data-act="prio-ask"' + (sel.length && !S.busy && !S.loading ? '' : ' disabled') + '>' + esc(trial ? t('runTrial') : t('run', sel.length)) + '</button>' +
+      '<button class="btn big" data-act="undo"' + dis() + '>' + esc(t('undo')) + '</button><span class="muted">' + esc(t('lastRun')) + colon() + (last ? logWhen(last) + ' · ' + logWhat(last) + ' · ' + logRes(last) : esc(t('none'))) + '</span></div></div>');
+    if (!groups.length) h += '<div class="empty">' + esc(t('nothing')) + '</div>';
+    groups.forEach(function (g) {
+      var open = !S.collapsed[g.key], all = g.rows.every(function (c) { return !S.unsel[c.task.id]; });
+      h += '<div class="card"><div class="ch"><span class="grp" data-act="fold" data-id="' + g.key + '"><span class="tw">' + (open ? '▾' : '▸') + '</span><b>' + esc(g.title) + '</b> <span class="cnt">' + g.rows.length + ' ' + esc(t('tasks')) + '</span></span><span class="grow"></span>' +
+        (g.down ? '<label class="ck"><input type="checkbox" data-bind="down"' + (S.rules.includeDown ? ' checked' : '') + '> ' + esc(t('inclDown')) + '</label>' : '<label class="ck"><input type="checkbox" data-bind="all" data-id="' + g.key + '"' + (all ? ' checked' : '') + '> ' + esc(t('selAll')) + '</label>') + '</div>';
+      if (open) h += '<div class="scroll"><table>' + prioHead(true) + g.rows.map(function (c) { return prioRow(c.task, c, g.down && !S.rules.includeDown); }).join('') + '</table></div>';
+      h += '</div>';
+    });
+    var rest = el.filter(function (x) { return !list.some(function (c) { return c.task === x; }); });
+    h += '<div class="card"><div class="ch"><span class="grp" data-act="rest"><span class="tw">' + (S.showRest ? '▾' : '▸') + '</span><b>' + esc(t('noChange')) + '</b> <span class="cnt">' + rest.length + ' ' + esc(t('tasks')) + '</span></span></div>' +
+      (S.showRest ? '<div class="scroll"><table>' + prioHead(false) + rest.slice(0, 300).map(function (x) { return prioRow(x, null, false); }).join('') + '</table></div>' : '') + '</div>';
+    return h;
+  }
+  /* Phone layout of the priority tab: one block per task instead of a wide table. The apply button is in the fixed footer (prioFoot). */
+  function prioItem(x, c, off) {
+    var body = '<div class="m"><div class="l1"><span class="code">' + esc(x.code) + '</span><span class="grow"></span><span class="cnt">' + x.orders + ' ' + esc(t('orders')) + ' · ' + x.skus + ' SKU</span></div>' +
+      '<div class="l2">' + dot(carrierColor(x.carrier)) + esc(x.carrier + ' / ' + x.line) + (x.zone ? ' · ' + esc(x.zone) : '') + (x.picker ? ' · ' + esc(x.picker) : '') + '</div>' +
+      '<div class="chg">' + chip(x.cur) + (c ? '<span class="arrow">→</span>' + chip(c.to) + c.why.map(function (w) { return '<span class="why ' + w[0] + '">' + esc(w[1]) + '</span>'; }).join('') : '') + '</div></div>';
+    return c ? '<label class="it' + (off ? ' off' : '') + '"><input type="checkbox" data-bind="row" data-id="' + esc(x.id) + '"' + (isSel(c) ? ' checked' : '') + (off ? ' disabled' : '') + '>' + body + '</label>' : '<div class="it">' + body + '</div>';
+  }
+  function moreBtn(key, n) { return n > MORE ? '<div class="more" data-act="more" data-id="' + key + '">' + esc(S.more[key] ? t('showLess') : t('showMore', n - MORE)) + '</div>' : ''; }
+  function prioPhone(el, list, sel, groups, trial, third, fourth) {
+    var h = '<div class="card"><div class="rule" data-act="rule-fold"><span class="tw">' + (S.ruleOpen ? '▾' : '▸') + '</span><b>' + esc(t('curRule')) + '</b><span>' + (S.ruleOpen ? '' : esc(t('ruleTap'))) + '</span><span class="grow"></span><button class="btn sm" data-act="rules">' + esc(t('editRule')) + '</button></div>' +
+      (S.ruleOpen ? '<div class="rlist"><div>' + chip('VERY_URGENT') + ' ' + esc(t('rule1', S.rules.singleSkuMax)) + '</div><div>' + chip('URGENT') + ' ' + esc(t('rule2', S.rules.singleSkuMax)) + '</div><div>' + chip(third) + ' ' + esc(t('rule3')) + ' ' + esc(S.rules.hotLines.join(' / ')) + '</div><div>' + chip(fourth) + ' ' + esc(t('rule4')) + '</div></div>' : '') + '</div>';
+    if (trial && sel.length && !VIEW_ONLY) h += '<div class="msg warnbox">' + esc(t('trialPrio')) + '</div>';
+    if (!groups.length) h += '<div class="empty">' + esc(t('nothing')) + '</div>';
+    groups.forEach(function (g) {
+      var open = !S.collapsed[g.key], all = g.rows.every(function (c) { return !S.unsel[c.task.id]; }), rows = S.more[g.key] ? g.rows : g.rows.slice(0, MORE);
+      h += '<div class="card"><div class="gh"><span class="grp" data-act="fold" data-id="' + g.key + '"><span class="tw">' + (open ? '▾' : '▸') + '</span><b>' + esc(g.title) + '</b> <span class="cnt">' + g.rows.length + ' ' + esc(t('tasks')) + '</span></span><span class="grow"></span>' +
+        (g.down ? '<label class="ck"><input type="checkbox" data-bind="down"' + (S.rules.includeDown ? ' checked' : '') + '> ' + esc(t('inclDown')) + '</label>' : '<label class="ck"><input type="checkbox" data-bind="all" data-id="' + g.key + '"' + (all ? ' checked' : '') + '> ' + esc(t('allS')) + '</label>') + '</div>' +
+        (open ? rows.map(function (c) { return prioItem(c.task, c, g.down && !S.rules.includeDown); }).join('') + moreBtn(g.key, g.rows.length) : '') + '</div>';
+    });
+    var rest = el.filter(function (x) { return !list.some(function (c) { return c.task === x; }); });
+    h += '<div class="card"><div class="gh"><span class="grp" data-act="rest"><span class="tw">' + (S.showRest ? '▾' : '▸') + '</span><b>' + esc(t('noChange')) + '</b> <span class="cnt">' + rest.length + ' ' + esc(t('tasks')) + '</span></span></div>' +
+      (S.showRest ? rest.slice(0, S.more.rest ? 300 : MORE).map(function (x) { return prioItem(x, null, false); }).join('') + moreBtn('rest', Math.min(rest.length, 300)) : '') + '</div>';
+    return h;
+  }
+  function prioFoot() {
+    if (VIEW_ONLY) return '<div class="last"><span class="vo">' + esc(t('vo')) + '</span> ' + esc(t('voNote')) + '</div>';
+    var sel = changes().filter(isSel), trial = trialPrio(), last = S.log.filter(function (e) { return e.type === 'prio' || e.type === 'undo'; })[0];
+    return '<div class="r"><button class="btn pri" data-act="prio-ask"' + (sel.length && !S.busy && !S.loading ? '' : ' disabled') + '>' + esc(trial ? t('runTrial') : t('run', sel.length)) + '</button><button class="btn" data-act="undo"' + dis() + '>' + esc(t('undo')) + '</button></div>' +
+      '<div class="last">' + esc(t('lastRun')) + colon() + (last ? logWhen(last) + ' · ' + logWhat(last) + ' · ' + logRes(last) : esc(t('none'))) + '</div>';
+  }
+  function prioHead(box) {
+    return '<tr>' + (box ? '<th style="width:30px"></th>' : '') + '<th>' + esc(t('cTask')) + '</th><th>' + esc(t('cWave')) + '</th><th>' + esc(t('cLine')) + '</th><th class="num">' + esc(t('cOrders')) + '</th><th class="num">' + esc(t('cSku')) + '</th><th class="num">' + esc(t('cDens')) +
+      '</th><th>' + esc(t('cZone')) + '</th><th>' + esc(t('cLevel')) + '</th><th>' + esc(t('cState')) + '</th><th>' + esc(t('cPicker')) + '</th><th>' + esc(t('cChange')) + '</th><th>' + esc(t('cWhy')) + '</th></tr>';
+  }
+  function prioRow(x, c, off) {
+    return '<tr' + (off ? ' class="off"' : '') + '>' + (c ? '<td><input type="checkbox" data-bind="row" data-id="' + esc(x.id) + '"' + (isSel(c) ? ' checked' : '') + (off ? ' disabled' : '') + '></td>' : '') +
+      '<td class="b">' + esc(x.code) + '</td><td class="dim">' + esc(x.wave.replace(/^.*-(\d+-\d+)$/, '$1')) + '</td><td>' + dot(carrierColor(x.carrier)) + esc(x.carrier + ' / ' + x.line) + '</td><td class="num b">' + x.orders + '</td><td class="num">' + x.skus +
+      '</td><td class="num">' + density(x).toFixed(1) + '</td><td>' + esc(x.zone) + '</td><td>' + esc(x.level) + '</td><td>' + esc(x.statusLabel) + '</td><td>' + esc(x.picker || '—') + '</td><td>' + chip(x.cur) + (c ? '<span class="arrow">→</span>' + chip(c.to) : '') +
+      '</td><td>' + (c ? c.why.map(function (w) { return '<span class="why ' + w[0] + '">' + esc(w[1]) + '</span>'; }).join('') : '') + '</td></tr>';
+  }
+
+  function waveView() {
+    var w = S.wave, gs = w.groups.filter(function (g) { return g.cnt.all > 0; }), ths = S.rules.waveQty, minTh = ths[ths.length - 1];
+    function tot(f) { return gs.reduce(function (a, g) { return a + f(g); }, 0); }
+    var h = '<div class="kpis">' + kpi(t('poolAll'), fmt(tot(function (g) { return g.cnt.all; })) + ' ' + esc(t('orders')), esc(t('poolSame'))) +
+      kpi(t('poolOver'), fmt(tot(function (g) { return g.cnt.over; })) + ' ' + esc(t('orders')), esc(t('mustToday')), tot(function (g) { return g.cnt.over; }) ? 'bad' : '') +
+      kpi(t('wavedToday'), fmt(w.today.n) + (w.today.more ? '+' : '') + ' ' + esc(t('waves')), fmt(w.today.orders) + ' ' + esc(t('orders')) + ' · ' + fmt(w.today.tasks) + ' ' + esc(t('pickTasks'))) +
+      kpi(t('sugWaves'), fmt(w.sugs.length) + ' ' + esc(t('waves')), esc(t('sugOrder')), 'act') + '</div>';
+    if (!gs.length) return h + '<div class="empty">' + esc(t('noPool')) + '</div>';
+    /* bands: >= th1, th2..th1-1, ..., 2..minTh-1, 1 */
+    var bands = ths.map(function (th, i) { return { label: i === 0 ? '≥' + th : th + '–' + (ths[i - 1] - 1), get: function (g) { return (g.cnt.q[th] || 0) - (i === 0 ? 0 : (g.cnt.q[ths[i - 1]] || 0)); }, hot: true }; });
+    if (minTh > 2) bands.push({ label: '2–' + (minTh - 1), get: function (g) { return (g.cnt.ge2 || 0) - (g.cnt.q[minTh] || 0); } });
+    bands.push({ label: t('one'), get: function (g) { return g.cnt.all - (g.cnt.ge2 || 0); } });
+    /* Phone: the pool and the suggestions as blocks; no wave button (waves are made on the computer). */
+    if (PHONE) {
+      h += '<div class="card"><div class="ch"><b>' + esc(t('poolTitle')) + '</b></div>' + gs.map(function (g) {
+        return '<div class="row"><div class="rh"><span class="nm">' + dot(g.color) + esc(g.label) + '</span><span class="grow"></span><span class="big">' + fmt(g.cnt.all) + '</span></div><div class="chips">' +
+          (g.cnt.over ? '<span class="bad"><b>' + esc(t('overdue')) + ' ' + fmt(g.cnt.over) + '</b></span>' : '') +
+          bands.map(function (b) { var v = b.get(g); return v > 0 ? '<span>' + esc(t('perSku')) + ' ' + esc(b.label) + ' <b>' + fmt(v) + '</b></span>' : ''; }).join('') + '</div></div>';
+      }).join('') + '</div>';
+      h += '<div class="card"><div class="ch"><b>' + esc(t('sugTitle')) + '</b><span class="cnt">' + esc(t('sugOrder')) + '</span></div>' +
+        (w.sugs.length ? w.sugs.map(function (sg, i) {
+          return '<div class="row"><div class="rh"><span class="no">' + (i + 1) + '</span><span class="nm">' + dot(sg.g.color) + esc(sg.g.label) + '</span><span class="grow"></span><span class="why ' + (sg.kind === 'over' ? 'over' : 'dense') + '">' + esc(sugLabel(sg)) + '</span></div>' +
+            '<div class="mut"><b>' + fmt(sg.orders) + ' ' + esc(t('orders')) + '</b> / ' + fmt(sg.skus) + ' ' + esc(t('skus')) + (sg.skus ? ' · ' + esc(t('avg')) + ' ' + (sg.orders / sg.skus).toFixed(1) : '') + '</div></div>';
+        }).join('') : '<div class="empty small">' + esc(t('noSug')) + '</div>') + '<div class="note">' + esc(t('waveDesk')) + '</div></div>';
+      return h;
+    }
+    var maxOver = Math.max.apply(null, gs.map(function (g) { return g.cnt.over; }).concat([1])), maxBand = 1;
+    gs.forEach(function (g) { bands.forEach(function (b) { if (b.hot) maxBand = Math.max(maxBand, b.get(g)); }); });
+    function heat(v, max, rgb) { var a = v > 0 ? 0.08 + v / max * 0.5 : 0; return '<td class="num"' + (a ? ' style="background:rgba(' + rgb + ',' + a.toFixed(2) + ')"' : '') + '>' + (v > 0 ? fmt(v) : '<span class="dim">·</span>') + '</td>'; }
+    h += '<div class="card"><div class="ch"><b>' + esc(t('poolTitle')) + '</b><span class="cnt">' + esc(t('poolSub')) + '</span></div><div class="scroll"><table><tr><th>' + esc(t('line')) + '</th><th class="num">' + esc(t('cPool')) + '</th><th class="num">' + esc(t('overdue')) + '</th>' +
+      bands.map(function (b) { return '<th class="num">' + esc(t('perSku')) + ' ' + esc(b.label) + '</th>'; }).join('') + '</tr>' +
+      gs.map(function (g) {
+        return '<tr><td class="b">' + dot(g.color) + esc(g.label) + '</td><td class="num b">' + fmt(g.cnt.all) + '</td>' + heat(g.cnt.over, maxOver, '217,45,32') +
+          bands.map(function (b) { var v = b.get(g); return b.hot ? heat(v, maxBand, '47,107,255') : '<td class="num dim">' + (v > 0 ? fmt(v) : '·') + '</td>'; }).join('') + '</tr>';
+      }).join('') + '</table></div></div>';
+    h += '<div class="card"><div class="ch"><b>' + esc(t('sugTitle')) + '</b><span class="cnt">' + esc(t('sugSub')) + '</span><span class="grow"></span><button class="btn" data-act="rules">' + esc(t('editRule')) + '</button></div>';
+    if (!w.sugs.length) h += '<div class="empty small">' + esc(t('noSug')) + '</div>';
+    w.sugs.forEach(function (s, i) {
+      h += '<div class="wave"><div class="no">' + (i + 1) + '</div><div class="b">' + dot(s.g.color) + esc(s.g.label) + '</div><div><span class="why ' + (s.kind === 'over' ? 'over' : 'dense') + '">' + esc(sugLabel(s)) + '</span></div>' +
+        '<div><span class="big">' + fmt(s.orders) + ' ' + esc(t('orders')) + '</span> <span class="muted">/ ' + fmt(s.skus) + ' ' + esc(t('skus')) + (s.skus ? ' · ' + esc(t('avg')) + ' ' + (s.orders / s.skus).toFixed(1) : '') + '</span></div>' +
+        (VIEW_ONLY ? '' : '<button class="btn pri" data-act="wave-ask" data-id="' + i + '"' + dis() + '>' + esc(t('preview')) + '</button>') + '</div>';
+    });
+    return h + '<div class="note">' + esc(t('sugNote', minTh)) + '</div></div>';
+  }
+
+  /* Per picker: tasks taken today split by carrier, done, in progress, still to pick, location visits. */
+  /* Order of a picker's open tasks (requested 2026-11-29): the task being picked first, then by priority
+     (Very Urgent first), then by pick task code ascending. Codes compare numerically, so ...-84 comes before ...-219. */
+  /* Pick start / end time as WMS sends it: epoch milliseconds or "YYYY-MM-DD HH:MM:SS". Shown in warehouse time;
+     the date is added only when it is not today. key sorts chronologically for either form. */
+  function tm(v) {
+    if (v == null || v === '') return null;
+    if (typeof v === 'number' || /^\d{11,}$/.test(v)) {
+      var n = nowIn(S.wh ? S.wh.tz : 'America/New_York', new Date(+v)), hm = pad(n.hour) + ':' + pad(n.minute);
+      return wall(n.date, hm, ':' + pad(Math.floor(+v / 1000) % 60));
+    }
+    var m = /(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(:\d{2})?/.exec(String(v));
+    return m ? wall(m[1], m[2], m[3] || ':00') : null;
+  }
+  function wall(d, hm, sec) {
+    return { d: d, hm: hm, key: d + ' ' + hm + sec, ms: Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10), +hm.slice(0, 2), +hm.slice(3, 5), +sec.slice(1)) };
+  }
+  /* Time used by a task: end minus start; for a task still being picked, from start until now. '' when unknown. */
+  function usedText(x) {
+    var a = tm(x.start), b = x.kind === 'dn' ? tm(x.end) : x.kind === 'pk' ? tm(Date.now()) : null;
+    if (!a || !b || b.ms < a.ms) return '';
+    var m = Math.round((b.ms - a.ms) / 60000), txt = m < 1 ? '<1 ' + t('uMin') : m < 60 ? m + ' ' + t('uMin') : Math.floor(m / 60) + ' ' + t('uHr') + ' ' + pad(m % 60) + ' ' + t('uMin');
+    return x.kind === 'pk' ? t('soFar', txt) : txt;
+  }
+  function tmText(v, day) { var o = tm(v); return o ? (o.d === day ? o.hm : o.d.slice(5) + ' ' + o.hm) : ''; }
+  /* Finished tasks: the one finished last comes first. */
+  function finOrder(a, b) {
+    var x = tm(a.end), y = tm(b.end), kx = x ? x.key : '', ky = y ? y.key : '';
+    return (kx < ky ? 1 : kx > ky ? -1 : 0) || String(a.code).localeCompare(String(b.code), undefined, { numeric: true });
+  }
+  function openOrder(a, b) {
+    return (b.kind === 'pk') - (a.kind === 'pk') || RANK[b.cur] - RANK[a.cur] || String(a.code).localeCompare(String(b.code), undefined, { numeric: true });
+  }
+  function pickerView() {
+    var tasks = S.people.tasks, v = S.visit || { todo: 0, done: 0, fail: 0 }, day = nowIn(S.wh ? S.wh.tz : 'America/New_York').date, by = {}, un = { name: '', split: [0, 0, 0], left: 0, leftOrders: 0, toRun: 0 };
+    tasks.forEach(function (x) {
+      var k = carrierKind(x.carrier), n = visitsOf(x);
+      if (x.kind === 'un') { un.split[k]++; un.left++; un.leftOrders += x.orders; un.toRun += n; return; }
+      var name = x.who || '?', p = by[name] || (by[name] = { name: name, split: [0, 0, 0], total: 0, done: 0, doneOrders: 0, picking: 0, pickingOrders: 0, left: 0, leftOrders: 0, ran: 0, toRun: 0, open: [], fin: [], first: null });
+      p.split[k]++; p.total++;
+      var s0 = tm(x.start); if (s0 && s0.d === day && (!p.first || s0.key < p.first.key)) p.first = s0;   // first pick started today
+      if (x.kind === 'dn') { p.done++; p.doneOrders += x.orders; p.ran += n; p.fin.push(x); }
+      else { if (x.kind === 'pk') { p.picking++; p.pickingOrders += x.orders; } else { p.left++; p.leftOrders += x.orders; } p.toRun += n; p.open.push(x); }
+    });
+    /* Column sort: click a header to sort by it, click again to reverse. The unassigned row always stays last. */
+    var GET = {
+      name: function (p) { return p.name.toLowerCase(); }, total: function (p) { return p.total; }, first: function (p) { return p.first ? p.first.key : '9999'; },
+      fedex: function (p) { return p.split[0]; }, ups: function (p) { return p.split[1]; }, other: function (p) { return p.split[2]; },
+      done: function (p) { return p.done; }, doneOrders: function (p) { return p.doneOrders; }, picking: function (p) { return p.picking; }, pickingOrders: function (p) { return p.pickingOrders; },
+      left: function (p) { return p.left; }, leftOrders: function (p) { return p.leftOrders; }, ran: function (p) { return p.ran; }, toRun: function (p) { return p.toRun; }
+    };
+    var so = GET[S.pkSort.key] ? S.pkSort : { key: 'leftOrders', dir: -1 }, get = GET[so.key];
+    var list = Object.keys(by).map(function (k) { return by[k]; }).sort(function (a, b) {
+      var x = get(a), y = get(b), c = x < y ? -1 : x > y ? 1 : 0;
+      return c * so.dir || (b.leftOrders + b.pickingOrders) - (a.leftOrders + a.pickingOrders) || b.doneOrders - a.doneOrders || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+    });
+    function sa(key) { return ' data-act="pk-sort" data-id="' + key + '" title="' + esc(t('sortTip')) + '"'; }
+    function ar(key) { return so.key === key ? '<span class="ar">' + (so.dir > 0 ? '▲' : '▼') + '</span>' : ''; }
+    function sc(key) { return 'sort' + (so.key === key ? ' on' : ''); }
+    function sth(key, label, cls, more) { return '<th class="' + (cls ? cls + ' ' : '') + sc(key) + '"' + (more || '') + sa(key) + '>' + esc(label) + ar(key) + '</th>'; }
+    function ssp(key, label) { return '<span class="' + sc(key) + '"' + sa(key) + '>' + esc(label) + ar(key) + '</span>'; }
+    function sum(f) { return list.reduce(function (a, p) { return a + f(p); }, 0); }
+    var busyN = list.filter(function (p) { return p.left + p.picking > 0; }).length, nowN = list.filter(function (p) { return p.picking > 0; }).length;
+    var h = '<div class="kpis">' + kpi(t('pickersToday'), list.length + ' ' + esc(t('people')), '<b>' + esc(t('pickingNow')) + ' ' + nowN + ' ' + esc(t('people')) + '</b> · ' + esc(t('withWork')) + ' ' + busyN + ' ' + esc(t('people'))) +
+      kpi(t('doneToday'), fmt(sum(function (p) { return p.done; })) + ' ' + esc(t('tasks')), fmt(sum(function (p) { return p.doneOrders; })) + ' ' + esc(t('orders')) + ' · ' + esc(t('ran')) + ' ' + fmt(sum(function (p) { return p.ran; })) + ' ' + esc(t('visits'))) +
+      kpi(t('assignedLeft'), fmt(sum(function (p) { return p.left + p.picking; })) + ' ' + esc(t('tasks')), fmt(sum(function (p) { return p.leftOrders + p.pickingOrders; })) + ' ' + esc(t('orders')) + ' · ' + esc(t('toRun')) + ' ' + fmt(sum(function (p) { return p.toRun; })) + ' ' + esc(t('visits')), 'act') +
+      kpi(t('notAssigned'), fmt(un.left) + ' ' + esc(t('tasks')), fmt(un.leftOrders) + ' ' + esc(t('orders')), un.left ? 'bad' : '') + '</div>';
+    if (v.todo && v.done < v.todo) h += '<div class="msg info">' + esc(t('visitLoading')) + ' ' + v.done + ' / ' + v.todo + '…</div>';
+    else if (v.fail) h += '<div class="msg warnbox">' + esc(t('visitFail', v.fail)) + '</div>';
+    var hk = h;   // KPIs and notices only: the phone layout continues from here
+    function seg(a) {
+      var tot = a[0] + a[1] + a[2] || 1, col = ['#6d28d9', '#9a6324', '#98a2b3'];
+      return '<div class="seg">' + a.map(function (n, i) { return '<i style="width:' + n / tot * 100 + '%;background:' + col[i] + '"></i>'; }).join('') + '</div>';
+    }
+    var L = ' class="num gl"';
+    /* Column groups, left to right: picking, still to pick, done today, location visits, by carrier (order requested 2026-11-28). */
+    function gh(key) { return '<th colspan="2" class="gl ctr">' + esc(t(key)) + '</th>'; }
+    h += '<div class="card"><div class="ch"><b>' + esc(t('eachPicker')) + '</b><span class="cnt">' + esc(t('pickerSub')) + '</span><span class="grow"></span><span class="muted">' + dot('#6d28d9') + 'FedEx　' + dot('#9a6324') + 'UPS　' + dot('#98a2b3') + esc(t('other')) + '</span></div>' +
+      '<div class="scroll"><table><tr>' + sth('name', t('cPicker'), '', ' rowspan="2"') + sth('first', t('cFirst'), 'num', ' rowspan="2"') + sth('total', t('cClaimed'), 'num', ' rowspan="2"') + gh('cPicking') + gh('cLeft') + gh('cDone') + gh('cVisits') + gh('byCarrier') + '</tr>' +
+      '<tr>' + sth('picking', t('cTask'), 'num gl') + sth('pickingOrders', t('cOrders'), 'num') + sth('left', t('cTask'), 'num gl') + sth('leftOrders', t('cOrders'), 'num') + sth('done', t('cTask'), 'num gl') + sth('doneOrders', t('cOrders'), 'num') +
+      sth('ran', t('cRan'), 'num gl') + sth('toRun', t('cToRun'), 'num') + '<th class="gl">' + ssp('fedex', 'FedEx') + ' / ' + ssp('ups', 'UPS') + ' / ' + ssp('other', t('other')) + '</th><th></th></tr>';
+    function z(n, b) { return n ? (b ? '<b>' + fmt(n) + '</b>' : fmt(n)) : '<span class="dim">·</span>'; }
+    /* One task line under a picker: open tasks have no end time, awaiting ones no start time either. */
+    function subRow(x) {
+      var fin = x.kind === 'dn', dim = '<span class="dim">·</span>';
+      return '<tr' + (fin ? ' class="fin"' : '') + '><td class="b">' + esc(x.code) + '</td><td>' + dot(carrierColor(x.carrier)) + esc(x.carrier + ' / ' + x.line) + '</td><td>' + esc(x.statusLabel) + '</td><td class="tm">' + (esc(tmText(x.start, day)) || dim) + '</td><td class="tm">' + (fin ? esc(tmText(x.end, day)) || dim : dim) +
+        '</td><td class="tm' + (fin ? '' : ' sofar') + '"' + (fin ? '' : ' title="' + esc(t('soFarTip')) + '"') + '>' + (esc(usedText(x)) || dim) + '</td><td class="num">' + x.orders + '</td><td class="num">' + x.skus + '</td><td class="num">' + (visitsOf(x) || '…') + '</td><td>' + esc(x.zone) + '</td><td>' + chip(x.cur) + (!fin && x.over ? ' <span class="why over">' + esc(t('overdue')) + '</span>' : '') + '</td></tr>';
+    }
+    list.forEach(function (p) {
+      var open = S.openPicker === p.name;
+      h += '<tr class="click" data-act="picker-open" data-id="' + esc(p.name) + '"><td class="b"><span class="tw">' + (open ? '▾' : '▸') + '</span><span class="sel" data-act="none">' + esc(p.name) + '</span><button class="cp" data-act="copy" data-id="' + esc(p.name) + '">' + esc(t('copy')) + '</button></td><td class="num tm" title="' + esc(t('sinceTip')) + '">' + (p.first ? p.first.hm : '<span class="dim">·</span>') + '</td><td class="num b">' + p.total + '</td>' +
+        '<td' + L + '>' + z(p.picking) + '</td><td class="num">' + z(p.pickingOrders) + '</td><td' + L + '>' + z(p.left, 1) + '</td><td class="num">' + z(p.leftOrders, 1) + '</td><td' + L + '>' + z(p.done) + '</td><td class="num">' + z(p.doneOrders) +
+        '</td><td' + L + '>' + z(p.ran) + '</td><td class="num">' + z(p.toRun) + '</td><td class="gl">' + p.split.join(' / ') + '</td><td>' + seg(p.split) + '</td></tr>';
+      if (open) h += '<tr><td colspan="13" class="sub"><table>' + '<tr><th>' + esc(t('cTask')) + '</th><th>' + esc(t('cLine')) + '</th><th>' + esc(t('cState')) + '</th><th>' + esc(t('cStart')) + '</th><th>' + esc(t('cEnd')) + '</th><th>' + esc(t('cUsed')) + '</th><th class="num">' + esc(t('cOrders')) + '</th><th class="num">' + esc(t('cSku')) + '</th><th class="num">' + esc(t('cVisits')) + '</th><th>' + esc(t('cZone')) + '</th><th></th></tr>' +
+        p.open.sort(openOrder).map(subRow).join('') +
+        (p.fin.length ? '<tr class="sec"><td colspan="11">' + esc(t('doneSec', p.fin.length)) + '</td></tr>' + p.fin.sort(finOrder).map(subRow).join('') : '') + '</table></td></tr>';
+    });
+    /* Footer: subtotal of the picker rows, then the unassigned row, then the total of the two (requested 2026-11-28). */
+    var KEYS = ['total', 'picking', 'pickingOrders', 'left', 'leftOrders', 'done', 'doneOrders', 'ran', 'toRun'], st = { split: [0, 0, 0] }, gt = { split: [0, 0, 0] };
+    KEYS.forEach(function (k) { st[k] = sum(function (p) { return p[k]; }); gt[k] = st[k] + (un[k] || 0); });
+    [0, 1, 2].forEach(function (i) { st.split[i] = sum(function (p) { return p.split[i]; }); gt.split[i] = st.split[i] + un.split[i]; });
+    if (PHONE) return hk + pickerPhone(list, un, st, gt, so, seg, day);
+    function foot(label, o, cls) {
+      return '<tr class="sum' + (cls || '') + '"><td class="b">' + esc(label) + '</td><td></td><td class="num b">' + fmt(o.total) + '</td><td' + L + '>' + z(o.picking, 1) + '</td><td class="num">' + z(o.pickingOrders, 1) + '</td><td' + L + '>' + z(o.left, 1) + '</td><td class="num">' + z(o.leftOrders, 1) +
+        '</td><td' + L + '>' + z(o.done, 1) + '</td><td class="num">' + z(o.doneOrders, 1) + '</td><td' + L + '>' + z(o.ran, 1) + '</td><td class="num">' + z(o.toRun, 1) + '</td><td class="gl">' + o.split.map(fmt).join(' / ') + '</td><td>' + seg(o.split) + '</td></tr>';
+    }
+    h += foot(t('subtotalRow').replace('{n}', list.length), st);
+    h += '<tr class="sum"><td class="b">' + esc(t('unassignedRow')) + '</td><td></td><td class="num dim">—</td><td' + L + '><span class="dim">—</span></td><td class="num dim">—</td>' +
+      '<td' + L + '>' + z(un.left, 1) + '</td><td class="num">' + z(un.leftOrders, 1) + '</td><td' + L + '><span class="dim">—</span></td><td class="num dim">—</td><td' + L + '><span class="dim">—</span></td><td class="num">' + z(un.toRun) +
+      '</td><td class="gl">' + un.split.join(' / ') + '</td><td>' + seg(un.split) + '</td></tr>' + foot(t('totalRow'), gt, ' tot') + '</table></div><div class="note">' + esc(t('visitNote')) + ' ' + esc(t('doneNote')) + ' ' + esc(t('sinceNote')) + '</div></div>';
+    return h;
+  }
+
+  /* Phone layout of the picker tab: one card per picker; sorting by a drop-down instead of column headers. */
+  var PK_SORTS = [['leftOrders', 'cLeft', 'cOrders'], ['left', 'cLeft', 'cTask'], ['pickingOrders', 'cPicking', 'cOrders'], ['doneOrders', 'cDone', 'cOrders'], ['total', 'cClaimed'], ['first', 'cFirst'], ['toRun', 'cVisits', 'cToRun'], ['ran', 'cVisits', 'cRan'], ['name', 'cPicker']];
+  function pickerPhone(list, un, st, gt, so, seg, day) {
+    function trio(o, onlyLeft) {
+      function cell(k, orders, tasks, on) { return '<div><div class="k">' + esc(t(k)) + '</div><div class="v">' + (on ? fmt(orders) : '—') + '</div><div class="s">' + (on ? fmt(tasks) + ' ' + esc(t('tasks')) : '&nbsp;') + '</div></div>'; }
+      return '<div class="trio">' + cell('cPicking', o.pickingOrders, o.picking, !onlyLeft) + cell('cLeft', o.leftOrders, o.left, true) + cell('cDone', o.doneOrders, o.done, !onlyLeft) + '</div>';
+    }
+    function tail(o, onlyLeft) {
+      return seg(o.split) + '<div class="mut">FedEx ' + fmt(o.split[0]) + ' · UPS ' + fmt(o.split[1]) + ' · ' + esc(t('other')) + ' ' + fmt(o.split[2]) + '</div>' +
+        '<div class="mut">' + esc(t('cVisits')) + colon() + (onlyLeft ? '' : esc(t('cRan')) + ' ' + fmt(o.ran) + ' · ') + esc(t('cToRun')) + ' ' + fmt(o.toRun) + '</div>';
+    }
+    var h = '<div class="sortbar"><span>' + esc(t('sortBy')) + '</span><select data-bind="pk-key">' + PK_SORTS.map(function (o) {
+      return '<option value="' + o[0] + '"' + (so.key === o[0] ? ' selected' : '') + '>' + esc(t(o[1]) + (o[2] ? ' · ' + t(o[2]) : '')) + '</option>';
+    }).join('') + '</select><select data-bind="pk-dir"><option value="-1"' + (so.dir < 0 ? ' selected' : '') + '>' + esc(t('hiLo')) + '</option><option value="1"' + (so.dir > 0 ? ' selected' : '') + '>' + esc(t('loHi')) + '</option></select></div>';
+    function otItem(x) {
+      var fin = x.kind === 'dn', a = tmText(x.start, day), b = fin ? tmText(x.end, day) : '', u = usedText(x);
+      return '<div class="ot' + (fin ? ' fin' : '') + '"><div class="l1"><span class="code">' + esc(x.code) + '</span><span class="grow"></span><span class="cnt">' + x.orders + ' ' + esc(t('orders')) + ' · ' + x.skus + ' SKU</span></div>' +
+        '<div class="l2">' + dot(carrierColor(x.carrier)) + esc(x.carrier + ' / ' + x.line) + ' · ' + esc(x.statusLabel) + (x.zone ? ' · ' + esc(x.zone) : '') + '</div>' +
+        (a || b ? '<div class="l2 tm">' + esc(t('cStart')) + ' ' + esc(a || '—') + (fin ? ' → ' + esc(t('cEnd')) + ' ' + esc(b || '—') : '') + (u ? ' · ' + (fin ? esc(t('cUsed')) + ' ' : '') + '<b>' + esc(u) + '</b>' : '') + '</div>' : '') +
+        '<div class="chg">' + chip(x.cur) + (!fin && x.over ? '<span class="why over">' + esc(t('overdue')) + '</span>' : '') + '<span class="cnt">' + esc(t('cVisits')) + ' ' + (visitsOf(x) || '…') + '</span></div></div>';
+    }
+    list.forEach(function (p) {
+      var open = S.openPicker === p.name;
+      h += '<div class="card pc"><div class="rh" data-act="picker-open" data-id="' + esc(p.name) + '"><span class="tw">' + (open ? '▾' : '▸') + '</span><span class="nm">' + esc(p.name) + '</span><span class="cnt">' + (p.first ? esc(t('cFirst')) + ' ' + p.first.hm + ' · ' : '') + p.total + ' ' + esc(t('taken')) + '</span><span class="grow"></span>' +
+        '<button class="cp" data-act="copy" data-id="' + esc(p.name) + '">' + esc(t('copy')) + '</button></div>' + trio(p) + tail(p) +
+        (open ? p.open.sort(openOrder).map(otItem).join('') + (p.fin.length ? '<div class="sec">' + esc(t('doneSec', p.fin.length)) + '</div>' + p.fin.sort(finOrder).map(otItem).join('') : '') : '') + '</div>';
+    });
+    function sumCard(label, sub, o, cls, onlyLeft) { return '<div class="card pc' + (cls || '') + '"><div class="rh"><span class="nm">' + esc(label) + '</span><span class="cnt">' + sub + '</span></div>' + trio(o, onlyLeft) + tail(o, onlyLeft) + '</div>'; }
+    h += sumCard(t('subtotalRow', list.length), fmt(st.total) + ' ' + esc(t('taken')), st) +
+      sumCard(t('unassignedRow'), '', { pickingOrders: 0, picking: 0, leftOrders: un.leftOrders, left: un.left, doneOrders: 0, done: 0, split: un.split, ran: 0, toRun: un.toRun }, '', true) +
+      sumCard(t('totalRow'), fmt(gt.total) + ' ' + esc(t('taken')), gt, ' tot');
+    return h + '<div class="note">' + esc(t('visitNote')) + ' ' + esc(t('doneNote')) + ' ' + esc(t('sinceNote')) + '</div>';
+  }
+
+  /* Per carrier and line: tasks and orders by state, and which pickers are on it. */
+  function carrierView() {
+    var tasks = S.people.tasks, lines = {}, carriers = {};
+    function slot(map, key, label, carrier) { return map[key] || (map[key] = { key: key, label: label, carrier: carrier, un: 0, unO: 0, aw: 0, awO: 0, pk: 0, pkO: 0, dn: 0, dnO: 0, who: {} }); }
+    tasks.forEach(function (x) {
+      [slot(lines, x.carrier + ' / ' + x.line, x.carrier + ' / ' + x.line, x.carrier), slot(carriers, x.carrier, x.carrier, x.carrier)].forEach(function (g) {
+        g[x.kind]++; g[x.kind + 'O'] += x.orders;
+        if ((x.kind === 'aw' || x.kind === 'pk') && x.who) g.who[x.who] = (g.who[x.who] || 0) + 1;
+      });
+    });
+    function heads(g) { return Object.keys(g.who).length; }
+    function per(g) { var n = heads(g); return n ? Math.round((g.awO + g.pkO) / n) : null; }
+    var cs = Object.keys(carriers).map(function (k) { return carriers[k]; }).sort(function (a, b) { return (b.awO + b.unO + b.dnO) - (a.awO + a.unO + a.dnO); });
+    var ls = Object.keys(lines).map(function (k) { return lines[k]; });
+    var loaded = ls.filter(function (g) { return g.awO + g.pkO > 0; }), worst = loaded.slice().sort(function (a, b) { return (per(b) == null ? 1e9 : per(b)) - (per(a) == null ? 1e9 : per(a)); })[0];
+    var allHeads = {}, allOrders = 0;
+    ls.forEach(function (g) { Object.keys(g.who).forEach(function (n) { allHeads[n] = 1; }); allOrders += g.awO + g.pkO; });
+    var avg = Object.keys(allHeads).length ? allOrders / Object.keys(allHeads).length : 0;
+    var h = '<div class="kpis">' + cs.slice(0, 2).map(function (g) {
+      return kpi(g.label + ' ' + t('leftOf'), fmt(g.awO + g.pkO + g.unO) + ' ' + esc(t('orders')), fmt(g.aw + g.pk) + ' ' + esc(t('tasks')) + ' ' + esc(t('cAwait')) + ' · ' + fmt(g.un) + ' ' + esc(t('tasks')) + ' ' + esc(t('cUnassigned')) + ' · ' + heads(g) + ' ' + esc(t('people')) + ' ' + esc(t('inWork')));
+    }).join('') + (worst ? kpi(t('fewest'), '<span class="mid">' + esc(worst.label) + '</span>', per(worst) == null ? esc(t('noOne')) : esc(t('perHead')) + ' ' + fmt(per(worst)) + ' ' + esc(t('orders')), 'bad') : '') +
+      kpi(t('doneToday'), fmt(cs.reduce(function (a, g) { return a + g.dnO; }, 0)) + ' ' + esc(t('orders')), cs.map(function (g) { return esc(g.label) + ' ' + fmt(g.dnO); }).join(' · ')) + '</div>';
+    /* Phone: one card per carrier, its lines open on a tap. */
+    if (PHONE) {
+      var cell = function (k, n, o) { return '<div><div class="k">' + esc(t(k)) + '</div><div class="v">' + (n ? fmt(o) : '·') + '</div><div class="s">' + (n ? n + ' ' + esc(t('tasks')) : '&nbsp;') + '</div></div>'; };
+      var four = function (g) { return '<div class="trio four">' + cell('cUnassigned', g.un, g.unO) + cell('cAwait', g.aw, g.awO) + cell('cPicking', g.pk, g.pkO) + cell('cDone', g.dn, g.dnO) + '</div>'; };
+      var who = function (g) {
+        var n = heads(g), pp = per(g), names = Object.keys(g.who).sort(function (a, b) { return g.who[b] - g.who[a]; });
+        return '<div class="mut">' + (n ? '<b>' + n + ' ' + esc(t('people')) + '</b> ' + esc(t('inWork')) + (pp != null ? ' · ' + esc(t('perHead')) + ' ' + fmt(pp) + ' ' + esc(t('orders')) : '') : (g.awO + g.pkO ? '<span class="bad">' + esc(t('noOne')) + '</span>' : '')) + '</div>' +
+          (names.length ? '<div class="names">' + names.slice(0, 6).map(function (x) { return '<span class="why thin">' + esc(x) + ' ' + g.who[x] + '</span>'; }).join('') + (names.length > 6 ? '<span class="dim">… ' + esc(t('more', names.length - 6)) + '</span>' : '') + '</div>' : '');
+      };
+      cs.forEach(function (c) {
+        var mine = ls.filter(function (g) { return g.carrier === c.carrier; }).sort(function (a, b) { return (b.awO + b.unO + b.dnO) - (a.awO + a.unO + a.dnO); });
+        var multi = mine.length > 1 || (mine[0] && mine[0].label !== c.label), open = multi && S.openCarrier[c.label];
+        h += '<div class="card pc"><div class="rh"' + (multi ? ' data-act="carrier-open" data-id="' + esc(c.label) + '"' : '') + '>' + (multi ? '<span class="tw">' + (open ? '▾' : '▸') + '</span>' : '') + '<span class="nm">' + dot(carrierColor(c.carrier)) + esc(c.label) + '</span><span class="grow"></span>' +
+          '<span class="cnt">' + fmt(c.awO + c.pkO + c.unO) + ' ' + esc(t('orders')) + ' ' + esc(t('leftOf')) + '</span></div>' + four(c) + who(c) +
+          (open ? mine.map(function (g) { return '<div class="ot"><div class="l1"><span class="code">' + esc(g.label.slice(c.label.length + 3)) + '</span></div>' + four(g) + who(g) + '</div>'; }).join('') : '') + '</div>';
+      });
+      return h + '<div class="note">' + esc(t('carrierNote')) + ' ' + esc(t('doneNote')) + '</div>';
+    }
+    function row(g, cls, label) {
+      var n = heads(g), p = per(g), names = Object.keys(g.who).sort(function (a, b) { return g.who[b] - g.who[a]; });
+      var hot = (p != null && avg && p > avg * 1.5) || (p == null && g.awO + g.pkO > 0);
+      return '<tr class="' + cls + '"><td class="b">' + label + '</td><td class="num">' + (g.un ? g.un + ' / ' + fmt(g.unO) : '<span class="dim">·</span>') + '</td><td class="num b">' + (g.aw ? g.aw + ' / ' + fmt(g.awO) : '<span class="dim">·</span>') + '</td><td class="num">' + (g.pk ? g.pk + ' / ' + fmt(g.pkO) : '<span class="dim">·</span>') +
+        '</td><td class="num">' + (g.dn ? g.dn + ' / ' + fmt(g.dnO) : '<span class="dim">·</span>') + '</td><td class="num b">' + (n ? n + ' ' + esc(t('people')) : (g.awO + g.pkO ? '<span class="bad">' + esc(t('noOne')) + '</span>' : '<span class="dim">·</span>')) + '</td><td class="num' + (hot ? ' b bad' : '') + '">' + (p == null ? '<span class="dim">·</span>' : fmt(p)) +
+        '</td><td class="wrap">' + names.slice(0, 6).map(function (x) { return '<span class="why thin">' + esc(x) + ' ' + g.who[x] + '</span>'; }).join('') + (names.length > 6 ? '<span class="dim">… ' + esc(t('more', names.length - 6)) + '</span>' : '') + '</td></tr>';
+    }
+    h += '<div class="card"><div class="ch"><b>' + esc(t('carrierTitle')) + '</b><span class="cnt">' + esc(t('carrierSub')) + '</span></div><div class="scroll"><table><tr><th>' + esc(t('cLine')) + '</th><th class="num">' + esc(t('cUnassigned')) + '<br>' + esc(t('tasksOrders')) + '</th><th class="num">' + esc(t('cAwait')) + '<br>' + esc(t('tasksOrders')) +
+      '</th><th class="num">' + esc(t('cPicking')) + '<br>' + esc(t('tasksOrders')) + '</th><th class="num">' + esc(t('cDone')) + '<br>' + esc(t('tasksOrders')) + '</th><th class="num">' + esc(t('cWorkers')) + '</th><th class="num">' + esc(t('cPerHead')) + '</th><th>' + esc(t('cWho')) + '</th></tr>';
+    cs.forEach(function (c) {
+      var mine = ls.filter(function (g) { return g.carrier === c.carrier; }).sort(function (a, b) { return (b.awO + b.unO + b.dnO) - (a.awO + a.unO + a.dnO); });
+      h += row(c, 'grpc', dot(carrierColor(c.carrier)) + esc(c.label));
+      if (mine.length > 1 || (mine[0] && mine[0].label !== c.label)) mine.forEach(function (g) { h += row(g, '', '<span class="ind">' + esc(g.label.slice(c.label.length + 3)) + '</span>'); });
+    });
+    return h + '</table></div><div class="note">' + esc(t('carrierNote')) + ' ' + esc(t('doneNote')) + '</div></div>';
+  }
+
+  function logWhen(e) { var d = new Date(e.t); return pad(d.getMonth() + 1) + '/' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()); }
+  function logWhat(e) {
+    if (e.type === 'wave') return esc(e.label + ' · ' + e.cond + ' · ' + fmt(e.orders) + ' ' + t('orders') + ' / ' + fmt(e.skus) + ' ' + t('skus'));
+    var by = {};
+    (e.items || []).forEach(function (it) { by[it.to] = (by[it.to] || 0) + 1; });
+    return (e.items || []).length + ' ' + esc(t('tasks')) + colon() + LEVELS.filter(function (lv) { return by[lv]; }).map(function (lv) { return '→ ' + LNAME[lv] + ' ' + by[lv]; }).join(S.lang === 'zh' ? '、' : ', ');
+  }
+  function logRes(e) {
+    if (e.err) return '<span class="bad">' + esc(t('failed')) + colon() + esc(e.err) + '</span>';
+    if (e.type === 'wave') return e.res ? esc(e.res.code + ' · ' + t('waved') + ' ' + fmt(e.res.ok) + ' · ' + t('waveFail') + ' ' + fmt(e.res.fail) + ' · ' + t('lack') + ' ' + fmt(e.res.lack) + ' · ' + fmt(e.res.tasks) + ' ' + t('pickTasks')) : esc(t('waveUnknown'));
+    var r = e.res || {}, n = (e.items || []).length;
+    return (r.ok === n ? esc(t('allOk')) : esc(t('verified')) + ' ' + (r.ok || 0) + (r.mismatch ? ' · <span class="bad">' + esc(t('mismatch')) + ' ' + r.mismatch + '</span>' : '') + (r.gone ? ' · ' + esc(t('gone')) + ' ' + r.gone : '')) + (e.undone ? ' · ' + esc(t('undone')) : '');
+  }
+  function logView() {
+    if (!S.log.length) return '<div class="empty">' + esc(t('logEmpty')) + '</div>';
+    var op = { prio: t('opPrio'), undo: t('opUndo'), wave: t('opWave') };
+    if (PHONE) return '<div class="card"><div class="ch"><b>' + esc(t('tabLog')) + '</b><span class="cnt">' + esc(t('logOnly')) + '</span></div>' + S.log.map(function (e) {
+      return '<div class="row"><div class="rh"><span class="nm">' + esc(op[e.type] || e.type) + '</span><span class="grow"></span><span class="cnt">' + logWhen(e) + ' · ' + esc(e.wh) + '</span></div><div class="l2">' + logWhat(e) + '</div><div class="l2">' + logRes(e) + '</div></div>';
+    }).join('') + '</div>';
+    return '<div class="card"><div class="ch"><b>' + esc(t('tabLog')) + '</b><span class="cnt">' + esc(t('logOnly')) + '</span></div><div class="scroll"><table><tr><th>' + esc(t('cTime')) + '</th><th>' + esc(t('wh')) + '</th><th>' + esc(t('cOp')) + '</th><th>' + esc(t('cWhat')) + '</th><th>' + esc(t('cRes')) + '</th></tr>' +
+      S.log.map(function (e) { return '<tr><td>' + logWhen(e) + '</td><td>' + esc(e.wh) + '</td><td>' + esc(op[e.type] || e.type) + '</td><td class="wrap">' + logWhat(e) + '</td><td class="wrap">' + logRes(e) + '</td></tr>'; }).join('') + '</table></div></div>';
+  }
+  function rulesDlg() {
+    var r = S.rules;
+    function row(label, name, val) { return '<label class="fld"><span>' + esc(label) + '</span><input type="text" data-rule="' + name + '" value="' + esc(val) + '"></label>'; }
+    return '<h3>' + esc(t('rules')) + '</h3>' + row(t('sHot'), 'hotLines', r.hotLines.join(', ')) + row(t('sSingle'), 'singleSkuMax', r.singleSkuMax) +
+      '<label class="ck fldck"><input type="checkbox" data-rule="thirdFirst"' + (r.thirdFirst ? ' checked' : '') + '> ' + esc(t('sThird')) + '</label>' +
+      row(t('sQty'), 'waveQty', r.waveQty.join(', ')) + row(t('sSplit'), 'split', r.split.join(', ')) +
+      '<div class="ft"><button class="btn" data-act="rules-reset">' + esc(t('reset')) + '</button><span class="grow"></span><button class="btn" data-act="dlg-close">' + esc(t('cancel')) + '</button><button class="btn pri" data-act="rules-save">' + esc(t('save')) + '</button></div>';
+  }
+  function saveRules() {
+    function el(n) { return $dlg.querySelector('[data-rule="' + n + '"]'); }
+    function val(n) { return el(n) ? el(n).value : ''; }
+    function list(n) { return val(n).split(/[,，]/).map(function (s) { return s.trim(); }).filter(Boolean); }
+    var old = S.rules.waveQty.join(',') + '|' + S.rules.split.join(',');
+    S.rules = cleanRules({ hotLines: list('hotLines'), singleSkuMax: val('singleSkuMax'), thirdFirst: !!(el('thirdFirst') && el('thirdFirst').checked), includeDown: S.rules.includeDown, waveQty: list('waveQty'), split: list('split') });
+    savePrefs(); closeDlg(); S.unsel = {};
+    /* wave thresholds and the C/NC split change what has to be counted, so the pool is read again next time */
+    if (old !== S.rules.waveQty.join(',') + '|' + S.rules.split.join(',')) { S.wave = null; if (S.tab === 'wave') { refresh(); return; } }
+    render();
+  }
+
+  /* Copy text to the clipboard and flash the button; falls back to execCommand when the async API is refused. */
+  function copyText(text, btn) {
+    function done(ok) {
+      if (!btn) return;
+      btn.textContent = t(ok ? 'copied' : 'copyFail'); btn.classList.add('ok');
+      setTimeout(function () { if (btn.isConnected) { btn.textContent = t('copy'); btn.classList.remove('ok'); } }, 1500);
+    }
+    function legacy() {
+      var ta = document.createElement('textarea'), ok = false;
+      ta.value = text; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+      document.body.appendChild(ta); ta.select();
+      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      document.body.removeChild(ta); done(ok);
+    }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(function () { done(true); }, legacy);
+      else legacy();
+    } catch (e) { legacy(); }
+  }
+
+  /* ---------- movable button ----------
+     The button can be dragged anywhere; its place is kept on this computer as a fraction of the free width / height,
+     so it stays on screen when the window is resized. Nothing saved = the default bottom-left corner. */
+  var fabPos = readJson(FAB_KEY, null), fabDragAt = 0;
+  function placeFab() {
+    if (!fabPos || $fab.hidden) return;
+    var w = $fab.offsetWidth, h = $fab.offsetHeight, vw = window.innerWidth, vh = window.innerHeight;
+    if (!w || !h) return;
+    $fab.style.left = Math.round(Math.max(0, Math.min(1, +fabPos.x || 0)) * Math.max(0, vw - w)) + 'px';
+    $fab.style.top = Math.round(Math.max(0, Math.min(1, +fabPos.y || 0)) * Math.max(0, vh - h)) + 'px';
+    $fab.style.bottom = 'auto';
+  }
+  (function () {
+    var start = null, moved = false, SLOP = PHONE ? 24 : 6;
+    $fab.addEventListener('pointerdown', function (e) {
+      if (e.button) return;
+      var r = $fab.getBoundingClientRect();
+      start = { x: e.clientX, y: e.clientY, left: r.left, top: r.top, id: e.pointerId }; moved = false;
+      try { $fab.setPointerCapture(e.pointerId); } catch (err) { /* older browsers */ }
+    });
+    $fab.addEventListener('pointermove', function (e) {
+      if (!start || e.pointerId !== start.id) return;
+      var dx = e.clientX - start.x, dy = e.clientY - start.y;
+      if (!moved && Math.abs(dx) < SLOP && Math.abs(dy) < SLOP) return;
+      moved = true; $fab.classList.add('drag');
+      var w = $fab.offsetWidth, h = $fab.offsetHeight, fw = Math.max(1, window.innerWidth - w), fh = Math.max(1, window.innerHeight - h);
+      fabPos = { x: Math.max(0, Math.min(fw, start.left + dx)) / fw, y: Math.max(0, Math.min(fh, start.top + dy)) / fh };
+      placeFab(); e.preventDefault();
+    });
+    function end(e) {
+      if (!start || e.pointerId !== start.id) return;
+      start = null; $fab.classList.remove('drag');
+      if (moved) { fabDragAt = Date.now(); writeJson(FAB_KEY, fabPos); }
+    }
+    $fab.addEventListener('pointerup', end);
+    $fab.addEventListener('pointercancel', end);
+    window.addEventListener('resize', placeFab);
+  })();
+
+  /* ---------- events ---------- */
+  root.addEventListener('click', function (e) {
+    if (e.target === $ov && !S.busy) { S.pending = null; closeDlg(); return; }
+    var el = e.target.closest ? e.target.closest('[data-act]') : null;
+    if (!el || el.disabled) return;
+    var act = el.getAttribute('data-act'), id = el.getAttribute('data-id');
+    if (act === 'open' && Date.now() - fabDragAt < 500) return;
+    if (act === 'open') { S.open = true; phoneViewport(true); $panel.hidden = false; render(); if (!tabData(S.tab)) refresh(); }
+    else if (act === 'close') { if (S.busy) return; S.open = false; $panel.hidden = true; Board.setActive(false); closeDlg(); phoneViewport(false); renderFab(); }
+    else if (act === 'refresh') { S.notice = ''; refresh(); }
+    else if (act === 'lang') { S.lang = S.lang === 'zh' ? 'en' : 'zh'; savePrefs(); Board.setLang(S.lang); render(); }
+    else if (act === 'tab') { if (S.busy) return; S.tab = id; S.error = ''; S.notice = ''; render(); if (!tabData(id)) refresh(); }
+    else if (act === 'pk-sort') { S.pkSort = S.pkSort.key === id ? { key: id, dir: -S.pkSort.dir } : { key: id, dir: id === 'name' ? 1 : -1 }; savePrefs(); render(); }
+    else if (act === 'copy') { copyText(id, el); }
+    else if (act === 'picker-open') { S.openPicker = S.openPicker === id ? '' : id; render(); }
+    else if (act === 'carrier-open') { S.openCarrier[id] = !S.openCarrier[id]; render(); }
+    else if (act === 'fold') { S.collapsed[id] = !S.collapsed[id]; render(); }
+    else if (act === 'rest') { S.showRest = !S.showRest; render(); }
+    else if (act === 'more') { S.more[id] = !S.more[id]; render(); }
+    else if (act === 'rule-fold') { S.ruleOpen = !S.ruleOpen; render(); }
+    else if (act === 'rules') { if (!S.busy) openDlg(rulesDlg()); }
+    else if (act === 'rules-save') saveRules();
+    else if (act === 'rules-reset') { S.rules = cleanRules(merge(DEFAULT_RULES, { includeDown: S.rules.includeDown })); openDlg(rulesDlg()); }
+    else if (act === 'dlg-close') { S.pending = null; closeDlg(); }
+    else if (VIEW_ONLY && /^(prio-ask|prio-go|undo|wave-ask|wave-go)$/.test(act)) return;
+    else if (act === 'prio-ask') askPrio();
+    else if (act === 'prio-go') goPrio();
+    else if (act === 'undo') askUndo();
+    else if (act === 'wave-ask') askWave(+id);
+    else if (act === 'wave-go') goWave();
+  });
+  root.addEventListener('change', function (e) {
+    var el = e.target, bind = el.getAttribute && el.getAttribute('data-bind'), id = el.getAttribute && el.getAttribute('data-id');
+    if (bind === 'board-auto') { Board.setAuto(+el.value); }
+    else if (bind === 'row') { if (el.checked) delete S.unsel[id]; else S.unsel[id] = 1; render(); }
+    else if (bind === 'all') { groupsOf(changes()).forEach(function (g) { if (g.key === id) g.rows.forEach(function (c) { if (el.checked) delete S.unsel[c.task.id]; else S.unsel[c.task.id] = 1; }); }); render(); }
+    else if (bind === 'down') { S.rules.includeDown = el.checked; savePrefs(); render(); }
+    else if (bind === 'pk-key') { S.pkSort = { key: el.value, dir: el.value === 'name' ? 1 : S.pkSort.dir }; savePrefs(); render(); }
+    else if (bind === 'pk-dir') { S.pkSort = { key: S.pkSort.key, dir: +el.value > 0 ? 1 : -1 }; savePrefs(); render(); }
+    else if (bind === 'tick') { var go = $dlg.querySelector('[data-act="wave-go"]'); if (go) go.disabled = !el.checked; }
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape' || !S.open || S.busy) return;
+    if (!$ov.hidden) { S.pending = null; closeDlg(); } else { S.open = false; $panel.hidden = true; Board.setActive(false); phoneViewport(false); renderFab(); }
+  });
+  setInterval(renderFab, 2000);
+  renderFab();
+
+  /* ---------- 2C Dashboard tab ----------
+     The former "Lecangs WMS 2C Board" script, kept as a self-contained module. Read-only: it only asks for counts
+       POST /api/outbound/order/2c/countGroupByStatus        order counts per status, with filters
+       POST /api/dash/view/orderCompletion                   picked / packed / reviewed per hour today
+       POST /api/dash/view/queryOutboundHourDimension        shipped per hour: today, yesterday, last week
+     plus the warehouse, carrier and line lists. It re-reads on a timer only while its tab is showing. */
+  function createBoard(lang0, hooks) {
+    var PREF_KEY = 'wms2cBoard.prefs';
+    var WIP_DAYS = 30;       // "in hand" = unshipped orders created in the last N days (the Parcel Order page's own default range)
+    var OVERDUE_DAYS = 90;   // overdue orders are looked for further back; that query is cheap
+    var POOL = 4;            // requests in flight at once
+    var IDLE_EVERY = 5;      // carriers with nothing today are re-checked every Nth refresh
+
+    /* Order statuses in process order, as WMS names them (OutboundB2COrderStatusEnum). */
+    var STAGES = ['Create', 'Waving', 'Waved', 'Pick_Start', 'Pick_End', 'Package_Start', 'Package_End', 'Check_Start', 'Check_End'];
+    var STAGE_TEXT = {
+      en: { Create: 'Open', Waving: 'Waving', Waved: 'Waved', Pick_Start: 'Picking', Pick_End: 'Picked', Package_Start: 'Packing', Package_End: 'Packed', Check_Start: 'Reviewing', Check_End: 'Reviewed' },
+      zh: { Create: '待汇波', Waving: '汇波中', Waved: '已汇波', Pick_Start: '拣货中', Pick_End: '已拣货', Package_Start: '打包中', Package_End: '已打包', Check_Start: '复核中', Check_End: '已复核' }
+    };
+    var TEXT = {
+      en: {
+        fab: '2C Board', title: 'Parcel Order Board', auto: 'Auto-refresh', off: 'Off', refresh: 'Refresh', close: 'Close', updated: 'Updated', nextIn: 'next refresh in', loading: 'Loading',
+        whNote: 'follows the warehouse WMS is on', localTime: 'local time', shippedToday: 'Shipped today', dueToday: 'Due today', done: 'shipped', left: 'left', inHand: 'In hand',
+        inHandSub: 'not shipped yet, all deadlines', inProcess: 'In process', inProcessSub: 'waved through reviewed', overdue: 'Overdue', overdueSub: 'past deadline, not shipped',
+        thisHour: 'Reviewed this hour', pace: 'pace', soFar: 'so far', stages: 'Orders in hand by stage', stagesSub: 'where every unshipped order is right now, per carrier',
+        carrier: 'Carrier', line: 'Line', total: 'Total', byCarrier: 'Completion by carrier', byCarrierSub: 'orders whose deadline is today · click a carrier to see its lines',
+        dueTotal: 'Due today', dueDone: 'Shipped', dueLeft: 'Left', completion: 'Completion', backlog: 'In hand', picked: 'Picked', packed: 'Packed', reviewed: 'Reviewed', today: 'today',
+        hourly: 'Work per hour', hourlySub: 'orders picked, packed and reviewed in each hour today', all: 'All carriers', received: 'Received (due today)', shipYesterday: 'Shipped yesterday',
+        shipLastWeek: 'Shipped same day last week', shipToday: 'Shipped today', partial: 'now', error: 'Error', shipS: 'Shipped', yestS: 'Yest.', noLines: 'No orders on any line today.', linesLoading: 'Loading lines',
+        signIn: 'Not signed in, or the session ended. Sign in to WMS, then press Refresh.', whChanged: 'WMS switched warehouse, so the board reloaded for', hour: 'Hour',
+        idle: 'Carriers with no orders today are hidden.', noData: 'No parcel orders in hand or shipped today.'
+      },
+      zh: {
+        fab: '2C 看板', title: '2C 订单看板', auto: '自动刷新', off: '关闭', refresh: '刷新', close: '关闭', updated: '更新于', nextIn: '下次刷新', loading: '加载中',
+        whNote: '跟随 WMS 当前所在仓库', localTime: '当地时间', shippedToday: '今日已出库', dueToday: '今日截单', done: '已出库', left: '未出', inHand: '在手订单',
+        inHandSub: '所有还没出库的单，不分截单日', inProcess: '作业中', inProcessSub: '已汇波到已复核之间', overdue: '已超时', overdueSub: '过了截单时间还没出库',
+        thisHour: '本小时复核', pace: '按此速度', soFar: '截至目前', stages: '各作业阶段在手单量', stagesSub: '每一张未出库订单现在停在哪个阶段，按快递分',
+        carrier: '快递', line: '线路', total: '合计', byCarrier: '各快递完成情况', byCarrierSub: '截单日是今天的订单 · 点击某个快递查看它的各条线路',
+        dueTotal: '今日截单', dueDone: '已出库', dueLeft: '未出', completion: '完成率', backlog: '在手', picked: '拣货', packed: '打包', reviewed: '复核', today: '今日',
+        hourly: '每小时作业量', hourlySub: '今天每个小时完成拣货、打包、复核的订单数', all: '全部快递', received: '接单（今日截单）', shipYesterday: '昨天出库',
+        shipLastWeek: '上周同日出库', shipToday: '今日出库', partial: '进行中', error: '异常', shipS: '出库', yestS: '昨天', noLines: '今天各条线路都没有订单。', linesLoading: '正在加载线路',
+        signIn: '未登录或会话已失效。请先登录 WMS，再点刷新。', whChanged: 'WMS 切换了仓库，看板已按新仓库重新加载：', hour: '小时',
+        idle: '今天没有订单的快递不显示。', noData: '今天没有在手或已出库的 2C 订单。'
+      }
+    };
+
+    var prefs = readPrefs();
+    var S = {
+      open: false, lang: lang0 || 'en', refreshSec: prefs.refreshSec == null ? 60 : prefs.refreshSec,
+      wh: null, carriers: [], all: null, hourShip: null, sel: '', expanded: {}, lines: {}, loading: false, progress: '', error: '', notice: '',
+      updatedAt: null, nextAt: 0, seq: 0, loads: 0, authLost: false
+    };
+
+    function t(k) { return (TEXT[S.lang] && TEXT[S.lang][k]) || TEXT.en[k] || k; }
+    function stageName(k) { return (STAGE_TEXT[S.lang] || STAGE_TEXT.en)[k] || k; }
+    function readPrefs() { try { return JSON.parse(localStorage.getItem(PREF_KEY) || '{}') || {}; } catch (e) { return {}; } }
+    function savePrefs() { try { localStorage.setItem(PREF_KEY, JSON.stringify({ lang: S.lang, refreshSec: S.refreshSec })); } catch (e) { /* private mode */ } }
+    function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+    function fmt(n) { return Number(n || 0).toLocaleString('en-US'); }
+    function pct(a, b) { return b ? (a / b * 100).toFixed(1) + '%' : '—'; }
+    function pad(n) { return (n < 10 ? '0' : '') + n; }
+    function nowIn(tz) {
+      try {
+        var parts = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date());
+        var o = {}; parts.forEach(function (p) { o[p.type] = p.value; });
+        return { date: o.year + '-' + o.month + '-' + o.day, hour: (+o.hour) % 24, minute: +o.minute };
+      } catch (e) {
+        var d = new Date();
+        return { date: d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()), hour: d.getHours(), minute: d.getMinutes() };
+      }
+    }
+    function shiftDate(s, n) { var d = new Date(s + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
+    function carrierColor(name, i) {
+      if (/fedex/i.test(name)) return '#6d28d9';
+      if (/roadie/i.test(name)) return '#0e9384';
+      if (/ups/i.test(name)) return '#9a6324';
+      if (/usps/i.test(name)) return '#2563eb';
+      if (/amazon|amxl/i.test(name)) return '#f79009';
+      return ['#2f6bff', '#d444f1', '#0ea5e9', '#475467', '#12b76a'][i % 5];
+    }
+
+    /* ---------- API (read-only) ---------- */
+    function token() { var m = document.cookie.match(/(?:^|;\s*)lb_token=([^;]+)/); return m ? decodeURIComponent(m[1]) : ''; }
+    function api(method, url, body) {
+      var tok = token();
+      if (!tok) { S.authLost = true; return Promise.reject(new Error(t('signIn'))); }
+      return fetch(url, {
+        method: method, credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: tok, 'Accept-Language': 'en-US' },
+        body: body ? JSON.stringify(body) : undefined
+      }).then(function (r) {
+        if (r.status === 401 || r.status === 403) { S.authLost = true; throw new Error(t('signIn')); }
+        return r.json().catch(function () { throw new Error('HTTP ' + r.status); });
+      }).then(function (j) {
+        if (!j || j.success === false) {
+          var msg = (j && (j.errorMsg || j.message)) || 'Request failed';
+          if (j && /401|token|login|unauthor/i.test(String(j.errorCode || '') + ' ' + msg)) { S.authLost = true; msg = t('signIn'); }
+          throw new Error(String(msg).replace(/<traceId.*$/, '').trim());
+        }
+        return j.data;
+      });
+    }
+    /* Order counts per status for a filter; returns { Create: n, Waved: n, …, Complete: n }. */
+    function countByStatus(filter) {
+      return api('POST', '/api/outbound/order/2c/countGroupByStatus', filter).then(function (list) {
+        var o = {}; (list || []).forEach(function (x) { o[x.key] = +x.value || 0; });
+        return o;
+      });
+    }
+    function pool(tasks, n, onStep) {
+      return new Promise(function (resolve) {
+        var i = 0, active = 0, done = 0;
+        function next() {
+          if (done === tasks.length) return resolve();
+          while (active < n && i < tasks.length) {
+            active++;
+            tasks[i++]().then(null, function () { /* each task records its own error */ }).then(function () { active--; done++; if (onStep) onStep(done, tasks.length); next(); });
+          }
+        }
+        next();
+      });
+    }
+    function sumStages(o) { var n = 0; STAGES.forEach(function (k) { n += (o && o[k]) || 0; }); return n; }
+
+    /* Everything shown for one scope (the whole warehouse, a carrier, or a line): five counts and, for
+     * the warehouse and for carriers, the hourly series.
+     *   wip      orders created in the last WIP_DAYS days, per status: the unshipped ones are "in hand"
+   *            (same range as the Parcel Order page, so the stage counts equal its status tabs)
+     *   shipped  orders whose ship time is today
+     *   due      orders whose deadline is today, per status
+     *   overdue  unshipped orders flagged as past their deadline */
+    function loadScope(e, filter, day, withHourly, light) {
+      var from = shiftDate(day, -WIP_DAYS) + ' 00:00:00', fromOverdue = shiftDate(day, -OVERDUE_DAYS) + ' 00:00:00', dayStart = day + ' 00:00:00', dayEnd = day + ' 23:59:59';
+      function f(extra) { var o = {}; Object.keys(filter).forEach(function (k) { o[k] = filter[k]; }); Object.keys(extra).forEach(function (k) { o[k] = extra[k]; }); return o; }
+      var tasks = [
+        function () { return countByStatus(f({ createStartTime: from, createEndTime: dayEnd })).then(function (o) { e.wip = o; }); },
+        function () { return countByStatus(f({ stockOutStartTime: dayStart, stockOutEndTime: dayEnd })).then(function (o) { e.shipped = o.Complete || 0; }); }
+      ];
+      if (!light) {
+        tasks.push(function () { return countByStatus(f({ startTime: dayStart, endTime: dayEnd })).then(function (o) { e.due = o; }); });
+        tasks.push(function () { return countByStatus(f({ createStartTime: fromOverdue, createEndTime: dayEnd, isTimeOut: 1 })).then(function (o) { e.overdue = sumStages(o); }); });
+        if (withHourly) tasks.push(function () {
+          return api('POST', '/api/dash/view/orderCompletion', filter.wmsCarrierId ? { carrierId: filter.wmsCarrierId } : {}).then(function (list) {
+            e.hours = (list || []).slice(0, 24).map(function (x) { return { pick: Math.max(0, +x.pickOrders || 0), pack: Math.max(0, +x.packedOrders || 0), check: Math.max(0, +x.checkOrders || 0), recv: Math.max(0, +x.dueTodayOrders || 0) }; });
+          });
+        });
+      }
+      return tasks.map(function (task) { return function () { return task().then(null, function (err) { e.error = (err && err.message) || String(err); throw err; }); }; });
+    }
+    function blank(extra) {
+      var e = { wip: {}, shipped: 0, due: {}, overdue: 0, hours: [], error: '' };
+      Object.keys(extra || {}).forEach(function (k) { e[k] = extra[k]; });
+      return e;
+    }
+    function inHand(e) { return sumStages(e.wip); }
+    function dueLeft(e) { return sumStages(e.due); }
+    function dueDone(e) { return (e.due && e.due.Complete) || 0; }
+    function isActive(e) { return inHand(e) + e.shipped + dueLeft(e) + dueDone(e) > 0; }
+
+    function reload() {
+      var seq = ++S.seq;
+      S.loading = true; S.error = ''; S.progress = '';
+      renderStatus();
+      if (!S.all) renderBody();
+      api('GET', '/api/warehouse/get').then(function (w) {
+        if (seq !== S.seq) return;
+        var wh = { id: String(w.id), code: w.code || w.name || '', tz: w.warehouseTimeZone || w.timezone || 'America/New_York' };
+        if (S.wh && S.wh.id !== wh.id) { S.notice = t('whChanged') + ' ' + wh.code; S.all = null; S.carriers = []; S.lines = {}; S.expanded = {}; S.sel = ''; S.loads = 0; renderBody(); }
+        else if (S.wh) S.notice = '';
+        S.wh = wh; renderHeader();
+        return (S.carriers.length ? Promise.resolve(null) : api('GET', '/api/wmsCarrier/getWmsCarrierList?onlyDefault=false')).then(function (list) {
+          if (seq !== S.seq) return;
+          if (list) S.carriers = list.map(function (c, i) { return blank({ id: String(c.id), name: c.name, color: carrierColor(c.name, i), seen: false }); });
+          var day = nowIn(wh.tz).date, all = S.all || blank({}), tasks = [], round = S.loads++;
+          tasks = tasks.concat(loadScope(all, {}, day, true, false));
+          tasks.push(function () {
+            return api('POST', '/api/dash/view/queryOutboundHourDimension', {}).then(function (d) {
+              var o = (d && d.outBound) || {};
+              /* WMS sends -1 for hours that have not happened yet: treat anything below zero as no data */
+              function nums(a) { return (a || []).slice(0, 24).map(function (x) { return Math.max(0, +x.num || 0); }); }
+              S.hourShip = { today: nums(o.today), yesterday: nums(o.yesterday), lastWeek: nums(o.lastWeekOfThisDay) };
+            });
+          });
+          /* Carriers that had nothing last time only get the two cheap counts, and only every few rounds. */
+          S.carriers.forEach(function (c) {
+            var idle = c.seen && !isActive(c);
+            if (idle && round % IDLE_EVERY !== 0) return;
+            tasks = tasks.concat(loadScope(c, { wmsCarrierId: c.id }, day, true, idle));
+          });
+          return pool(tasks, POOL, function (n, total) { if (seq === S.seq) { S.progress = n + ' / ' + total; renderStatus(); } }).then(function () {
+            if (seq !== S.seq) return;
+            /* A carrier first seen as active on a light pass is completed right away. */
+            var more = [];
+            S.carriers.forEach(function (c) { if (!c.seen && isActive(c) && !c.hours.length) more = more.concat(loadScope(c, { wmsCarrierId: c.id }, day, true, false)); c.seen = true; });
+            return pool(more, POOL).then(function () {
+              if (seq !== S.seq) return;
+              S.all = all; S.day = day;
+              var open = Object.keys(S.expanded).filter(function (id) { return S.expanded[id]; });
+              return pool(open.map(function (id) { return function () { return loadLines(id, day); }; }), 1);
+            });
+          });
+        });
+      }).then(null, function (e) {
+        if (seq !== S.seq) return;
+        S.error = (e && e.message) || String(e);
+      }).then(function () {
+        if (seq !== S.seq) return;
+        S.loading = false; S.progress = ''; S.updatedAt = new Date(); S.nextAt = Date.now() + S.refreshSec * 1000;
+        renderHeader(); renderBody();
+      });
+    }
+    /* Lines of one carrier: leaf nodes of the directs tree, each with the two cheap counts and the due-today count. */
+    function loadLines(carrierId, day) {
+      return api('GET', '/api/wmsCarrier/getDirectsCascader/' + encodeURIComponent(carrierId)).then(function (tree) {
+        var leaves = [];
+        (function walk(nodes, path) {
+          (nodes || []).forEach(function (n) {
+            if (String(n.id) === '0') return;
+            var name = path ? path + ' › ' + n.name : n.name;
+            if (n.children && n.children.length) walk(n.children, n.name); else leaves.push(blank({ id: String(n.id), name: name }));
+          });
+        })(tree, '');
+        var tasks = [];
+        leaves.forEach(function (ln) {
+          var all = loadScope(ln, { wmsCarrierId: carrierId, lineId: ln.id }, day, false, false);
+          tasks = tasks.concat(all.slice(0, 3));   // in hand, shipped today, due today
+        });
+        return pool(tasks, POOL).then(function () { S.lines[carrierId] = leaves; });
+      }).then(null, function (e) { S.lines[carrierId] = { error: (e && e.message) || String(e) }; });
+    }
+
+    /* ---------- DOM: the board lives in its own shadow root so its styles stay apart from the assistant's ---------- */
+    var host = document.createElement('div');
+    host.style.cssText = 'display:block;height:100%';
+    var root = host.attachShadow({ mode: 'open' });
+    root.innerHTML = '<style>' + css() + '</style><div class="panel' + (PHONE ? ' ph' : '') + '"><div class="body"></div></div>';
+    var $body = root.querySelector('.body');
+
+    function renderHeader() { hooks.header(); }
+    function autoOn() { return S.open && S.refreshSec > 0 && !document.hidden && !S.authLost; }
+    /* Text for the shared header: warehouse clock, when the board was last read and when it reads again. */
+    function statusHtml() {
+      var parts = [];
+      if (S.wh) { var now = nowIn(S.wh.tz); parts.push(pad(now.hour) + ':' + pad(now.minute) + ' ' + t('localTime')); }
+      if (S.loading && !S.all) parts.push(t('loading') + (S.progress ? ' ' + S.progress : '') + '…');
+      else if (S.updatedAt) {
+        parts.push(t('updated') + ' ' + pad(S.updatedAt.getHours()) + ':' + pad(S.updatedAt.getMinutes()) + ':' + pad(S.updatedAt.getSeconds()));
+        if (S.loading) parts.push(t('loading') + '…');
+        else if (autoOn()) parts.push(t('nextIn') + ' ' + Math.max(0, Math.ceil((S.nextAt - Date.now()) / 1000)) + 's');
+      }
+      return esc(parts.join(' · ')) + (S.error && S.all ? ' <b style="color:#d92d20">' + esc(S.error) + '</b>' : '');
+    }
+    function renderStatus() { hooks.status(); }
+    function active() { return S.carriers.filter(isActive).sort(function (a, b) { return (b.shipped + inHand(b)) - (a.shipped + inHand(a)); }); }
+    function renderBody() {
+      if (!S.all) { $body.innerHTML = S.error ? '<div class="msg bad">' + esc(S.error) + '</div>' : '<div class="msg">' + esc(t('loading')) + (S.progress ? ' ' + esc(S.progress) : '') + '…</div>'; return; }
+      var a = S.all, list = active();
+      $body.innerHTML = (S.notice ? '<div class="notice">' + esc(S.notice) + '</div>' : '') + kpis(a) +
+        (isActive(a) ? (PHONE ? hourlyCardM(a, list) + stageCardM(a, list) + carrierCardM(a, list) : hourlyCard(a, list) + '<div class="duo">' + stageCard(a, list) + carrierCard(a, list) + '</div>') : '<div class="msg">' + esc(t('noData')) + '</div>');
+    }
+    function kpi(label, value, sub, cls) {
+      return '<div class="kpi' + (cls ? ' ' + cls : '') + '"><div class="k">' + esc(label) + '</div><div class="v">' + value + '</div><div class="s">' + (sub || '&nbsp;') + '</div></div>';
+    }
+    function kpis(a) {
+      var now = nowIn(S.wh.tz), h = a.hours[now.hour] || { check: 0 }, pace = now.minute >= 10 ? Math.round(h.check / (now.minute / 60)) : null;
+      var done = dueDone(a), left = dueLeft(a), hand = inHand(a), proc = hand - ((a.wip && a.wip.Create) || 0);
+      return '<div class="kpis">' +
+        kpi(t('shippedToday'), fmt(a.shipped), '', 'ok') +
+        kpi(t('dueToday'), pct(done, done + left), '<b>' + fmt(done) + '</b> ' + esc(t('done')) + ' · <b>' + fmt(left) + '</b> ' + esc(t('left')), left ? 'warn' : 'good') +
+        kpi(t('inHand'), fmt(hand), esc(t('inHandSub'))) +
+        kpi(t('inProcess'), fmt(proc), esc(t('inProcessSub'))) +
+        kpi(t('overdue'), fmt(a.overdue), esc(t('overdueSub')), a.overdue ? 'bad' : '') +
+        kpi(t('thisHour') + ' ' + pad(now.hour) + ':00', fmt(h.check), pace ? esc(t('pace')) + ' ≈ <b>' + fmt(pace) + '</b>/h' : esc(t('soFar'))) +
+        '</div>';
+    }
+    function card(title, sub, inner, extra) {
+      return '<section class="card"><div class="ch"><b>' + esc(title) + '</b><span>' + esc(sub || '') + '</span>' + (extra || '') + '</div>' + inner + '</section>';
+    }
+    function dot(color) { return '<i class="cd" style="background:' + color + '"></i>'; }
+    var STAGE_COLOR = { Create: '#c3c9d4', Waving: '#b9ccff', Waved: '#9db8ff', Pick_Start: '#7da2ff', Pick_End: '#5a88ff', Package_Start: '#2f6bff', Package_End: '#1f58e6', Check_Start: '#12b76a', Check_End: '#0e9384' };
+
+    /* Stage pipeline: one segmented bar for the warehouse, then a carrier x stage table. */
+    function stageCard(a, list) {
+      var hand = inHand(a), bar = '', head = '', rows = '', max = 1;
+      STAGES.forEach(function (k) {
+        var v = (a.wip && a.wip[k]) || 0;
+        if (v) bar += '<i style="flex:' + v + ';background:' + STAGE_COLOR[k] + '" title="' + esc(stageName(k)) + ' ' + v + '"><span>' + esc(stageName(k)) + ' ' + fmt(v) + '</span></i>';
+        head += '<th class="num">' + dot(STAGE_COLOR[k]) + esc(stageName(k)) + '</th>';
+      });
+      list.forEach(function (c) { STAGES.forEach(function (k) { if (k !== 'Create') max = Math.max(max, (c.wip && c.wip[k]) || 0); }); });
+      function cells(e, heat) {
+        var s = '';
+        STAGES.forEach(function (k) {
+          var v = (e.wip && e.wip[k]) || 0, al = heat && v && k !== 'Create' ? 0.1 + v / max * 0.7 : 0;
+          s += '<td class="num"' + (al ? ' style="background:rgba(47,107,255,' + al.toFixed(2) + ');color:' + (al > 0.55 ? '#fff' : 'inherit') + '"' : '') + '>' + (v ? fmt(v) : '<span class="zero">·</span>') + '</td>';
+        });
+        return s;
+      }
+      list.forEach(function (c) {
+        rows += '<tr><td class="b nowrap">' + dot(c.color) + esc(c.name) + '</td><td class="num b">' + fmt(inHand(c)) + '</td>' + cells(c, true) +
+          '<td class="num ok">' + fmt(c.shipped) + '</td><td class="num' + ((c.wip && c.wip.Error) ? ' badtx' : '') + '">' + fmt((c.wip && c.wip.Error) || 0) + '</td></tr>';
+      });
+      rows += '<tr class="sum"><td class="b">' + esc(t('total')) + '</td><td class="num b">' + fmt(hand) + '</td>' + cells(a, false) +
+        '<td class="num b ok">' + fmt(a.shipped) + '</td><td class="num' + ((a.wip && a.wip.Error) ? ' badtx' : '') + '">' + fmt((a.wip && a.wip.Error) || 0) + '</td></tr>';
+      var th = '<tr><th>' + esc(t('carrier')) + '</th><th class="num">' + esc(t('inHand')) + '</th>' + head + '<th class="num">' + esc(t('shippedToday')) + '</th><th class="num">' + esc(t('error')) + '</th></tr>';
+      return card(t('stages'), t('stagesSub'), (hand ? '<div class="pipe">' + bar + '</div>' : '') + '<div class="scroll"><table class="tb">' + th + rows + '</table></div>');
+    }
+
+    /* Completion of today's deadline per carrier; a carrier row opens its lines. */
+    function compBar(done, left) {
+      var total = done + left, p = total ? done / total * 100 : 0;
+      return '<div class="hb"><i style="width:' + p + '%;background:' + (left ? '#2f6bff' : '#12b76a') + '"></i></div>';
+    }
+    function carrierCard(a, list) {
+      var rows = '';
+      function sums(e) { var s = { pick: 0, pack: 0, check: 0 }; (e.hours || []).forEach(function (h) { s.pick += h.pick; s.pack += h.pack; s.check += h.check; }); return s; }
+      function row(e, label, cls, attr, withWork) {
+        var done = dueDone(e), left = dueLeft(e), w = withWork ? sums(e) : null;
+        return '<tr class="' + cls + '"' + attr + '><td class="nowrap">' + label + '</td><td class="num">' + fmt(done + left) + '</td><td class="num">' + fmt(done) + '</td>' +
+          '<td class="num b' + (left ? ' warntx' : '') + '">' + fmt(left) + '</td><td class="barcell">' + compBar(done, left) + '</td><td class="num b">' + pct(done, done + left) + '</td>' +
+          '<td class="num' + (e.overdue ? ' badtx b' : '') + '">' + (withWork ? fmt(e.overdue) : '') + '</td><td class="num">' + fmt(inHand(e)) + '</td><td class="num ok">' + fmt(e.shipped) + '</td>' +
+          '<td class="num dim">' + (w ? fmt(w.pick) : '') + '</td><td class="num dim">' + (w ? fmt(w.pack) : '') + '</td><td class="num dim">' + (w ? fmt(w.check) : '') + '</td></tr>';
+      }
+      list.forEach(function (c) {
+        var open = !!S.expanded[c.id];
+        rows += row(c, '<span class="tw">' + (open ? '▾' : '▸') + '</span>' + dot(c.color) + '<b>' + esc(c.name) + '</b>', 'click grp', ' data-act="expand" data-id="' + esc(c.id) + '"', true);
+        if (!open) return;
+        var ln = S.lines[c.id];
+        if (!ln) rows += '<tr><td colspan="12" class="dim sub">' + esc(t('linesLoading')) + '…</td></tr>';
+        else if (ln.error) rows += '<tr><td colspan="12" class="bad sub">' + esc(ln.error) + '</td></tr>';
+        else {
+          var shown = ln.filter(function (x) { return inHand(x) + x.shipped + dueLeft(x) + dueDone(x) > 0; }).sort(function (x, y) { return (y.shipped + inHand(y)) - (x.shipped + inHand(x)); });
+          if (!shown.length) rows += '<tr><td colspan="12" class="dim sub">' + esc(t('noLines')) + '</td></tr>';
+          shown.forEach(function (x) { rows += row(x, '<span class="sub">' + esc(x.name) + '</span>', '', '', false); });
+        }
+      });
+      rows += row(a, '<b>' + esc(t('total')) + '</b>', 'sum', '', true);
+      var th = '<tr><th>' + esc(t('carrier')) + ' / ' + esc(t('line')) + '</th><th class="num">' + esc(t('dueTotal')) + '</th><th class="num">' + esc(t('dueDone')) + '</th><th class="num">' + esc(t('dueLeft')) +
+        '</th><th></th><th class="num">' + esc(t('completion')) + '</th><th class="num">' + esc(t('overdue')) + '</th><th class="num">' + esc(t('backlog')) + '</th><th class="num">' + esc(t('shippedToday')) +
+        '</th><th class="num">' + esc(t('picked')) + '</th><th class="num">' + esc(t('packed')) + '</th><th class="num">' + esc(t('reviewed')) + '</th></tr>';
+      return card(t('byCarrier'), t('byCarrierSub'), '<div class="scroll"><table class="tb">' + th + rows + '</table></div><div class="note">' + esc(t('idle')) + '</div>');
+    }
+
+    /* ---------- phone layout: blocks instead of wide tables ---------- */
+    function stageChips(e) {
+      var s = '', er = (e.wip && e.wip.Error) || 0;
+      STAGES.forEach(function (k) { var v = (e.wip && e.wip[k]) || 0; if (v) s += '<span>' + dot(STAGE_COLOR[k]) + esc(stageName(k)) + ' <b>' + fmt(v) + '</b></span>'; });
+      if (er) s += '<span class="badtx">' + esc(t('error')) + ' <b>' + fmt(er) + '</b></span>';
+      return s;
+    }
+    function stageBar(e) {
+      var s = '';
+      STAGES.forEach(function (k) { var v = (e.wip && e.wip[k]) || 0; if (v) s += '<i style="flex:' + v + ';background:' + STAGE_COLOR[k] + '"></i>'; });
+      return s ? '<div class="sbar">' + s + '</div>' : '';
+    }
+    function stageCardM(a, list) {
+      function row(e, label, cls) { return '<div class="row' + cls + '"><div class="rh"><span class="nm">' + label + '</span><span class="grow"></span><span class="big">' + fmt(inHand(e)) + '</span></div>' + stageBar(e) + '<div class="chips2">' + stageChips(e) + '</div></div>'; }
+      return card(t('stages'), '', list.map(function (c) { return row(c, dot(c.color) + esc(c.name), ''); }).join('') + row(a, esc(t('total')), ' tot'));
+    }
+    function carrierCardM(a, list) {
+      function row(e, label, cls, attr, big) {
+        var done = dueDone(e), left = dueLeft(e);
+        return '<div class="row ' + cls + '"' + attr + '><div class="rh">' + label + '<span class="grow"></span><span class="' + (big ? 'big' : 'b') + '">' + pct(done, done + left) + '</span></div>' + compBar(done, left) +
+          '<div class="rh mut"><span>' + fmt(done) + ' / ' + fmt(done + left) + ' ' + esc(t('done')) + '</span><span class="grow"></span><span>' + fmt(left) + ' ' + esc(t('left')) +
+          (big && e.overdue ? ' · <b class="badtx">' + fmt(e.overdue) + ' ' + esc(t('overdue').toLowerCase()) + '</b>' : '') + '</span></div></div>';
+      }
+      var rows = '';
+      list.forEach(function (c) {
+        var open = !!S.expanded[c.id];
+        rows += row(c, '<span class="nm"><span class="tw">' + (open ? '▾' : '▸') + '</span>' + dot(c.color) + esc(c.name) + '</span>', 'click', ' data-act="expand" data-id="' + esc(c.id) + '"', true);
+        if (!open) return;
+        var ln = S.lines[c.id];
+        if (!ln) rows += '<div class="row ln dim">' + esc(t('linesLoading')) + '…</div>';
+        else if (ln.error) rows += '<div class="row ln bad">' + esc(ln.error) + '</div>';
+        else {
+          var shown = ln.filter(function (x) { return inHand(x) + x.shipped + dueLeft(x) + dueDone(x) > 0; }).sort(function (x, y) { return (y.shipped + inHand(y)) - (x.shipped + inHand(x)); });
+          if (!shown.length) rows += '<div class="row ln dim">' + esc(t('noLines')) + '</div>';
+          shown.forEach(function (x) { rows += row(x, '<span class="nm2">' + esc(x.name) + '</span>', 'ln', '', false); });
+        }
+      });
+      rows += row(a, '<span class="nm">' + esc(t('total')) + '</span>', 'tot', '', true);
+      return card(t('byCarrier'), '', rows + '<div class="note">' + esc(t('idle')) + '</div>');
+    }
+    /* Hours run downwards, newest first; hours with nothing in them are left out. */
+    function hourlyCardM(a, list) {
+      var e = a, cur = nowIn(S.wh.tz).hour, rows = '', tot = [0, 0, 0, 0, 0];
+      list.forEach(function (c) { if (c.id === S.sel) e = c; });
+      if (e === a) S.sel = '';
+      var hs = e.hours || [], ship = e === a && S.hourShip ? S.hourShip : null;
+      function n(v, cls) { return '<td' + (cls ? ' class="' + cls + '"' : '') + '>' + (v ? fmt(v) : '<span class="zero">·</span>') + '</td>'; }
+      for (var h = cur; h >= 0; h--) {
+        var x = hs[h] || {}, v = [x.pick || 0, x.pack || 0, x.check || 0, ship ? ship.today[h] || 0 : 0, ship ? ship.yesterday[h] || 0 : 0];
+        v.forEach(function (y, i) { tot[i] += y; });
+        if (h !== cur && !(v[0] || v[1] || v[2] || v[3] || v[4])) continue;
+        rows += '<tr' + (h === cur ? ' class="cur"' : '') + '><td>' + pad(h) + (h === cur ? ' <em>' + esc(t('partial')) + '</em>' : '') + '</td>' + n(v[0]) + n(v[1]) + n(v[2]) + (ship ? n(v[3], 'b') + n(v[4], 'dim') : '') + '</tr>';
+      }
+      rows += '<tr class="sum"><td class="b">' + esc(t('total')) + '</td>' + n(tot[0], 'b') + n(tot[1], 'b') + n(tot[2], 'b') + (ship ? n(tot[3], 'b') + n(tot[4], 'dim') : '') + '</tr>';
+      var head = '<tr><th>' + esc(t('hour')) + '</th><th>' + esc(t('picked')) + '</th><th>' + esc(t('packed')) + '</th><th>' + esc(t('reviewed')) + '</th>' + (ship ? '<th>' + esc(t('shipS')) + '</th><th>' + esc(t('yestS')) + '</th>' : '') + '</tr>';
+      var chips = '<span class="chips"><span class="chip' + (e === a ? ' on' : '') + '" data-act="sel" data-id="">' + esc(t('all')) + '</span>' +
+        list.map(function (c) { return '<span class="chip' + (c === e ? ' on' : '') + '" data-act="sel" data-id="' + esc(c.id) + '">' + dot(c.color) + esc(c.name) + '</span>'; }).join('') + '</span>';
+      return card(t('hourly'), '', '<div class="chiprow">' + chips + '</div><table class="tb mh">' + head + rows + '</table>');
+    }
+
+    /* Picked / packed / reviewed per hour for the whole warehouse or one carrier.
+       Chart and figures share one fixed-layout table, so every hour's bars sit exactly above its numbers. */
+    function hourlyCard(a, list) {
+      var e = a, now = nowIn(S.wh.tz), cur = now.hour, h, max = 1;
+      list.forEach(function (c) { if (c.id === S.sel) e = c; });
+      if (e === a) S.sel = '';
+      var hs = e.hours || [];
+      for (h = 0; h < 24; h++) { var x = hs[h] || {}; max = Math.max(max, x.pick || 0, x.pack || 0, x.check || 0); }
+      function hc(j) { return 'hr' + (j === cur ? ' cur' : '') + (j > cur ? ' fut' : ''); }
+      var colgroup = '<colgroup><col class="c0">', chart = '<tr class="chart"><td class="axis"><span>' + fmt(max) + '</span><span>' + fmt(Math.round(max / 2)) + '</span><span>0</span></td>',
+        head = '<tr class="hrow"><th>' + esc(t('hour')) + '</th>';
+      for (h = 0; h < 24; h++) {
+        var y = hs[h] || { pick: 0, pack: 0, check: 0 };
+        colgroup += '<col>';
+        chart += '<td class="' + hc(h) + '" title="' + pad(h) + ':00 · ' + esc(t('picked')) + ' ' + y.pick + ' · ' + esc(t('packed')) + ' ' + y.pack + ' · ' + esc(t('reviewed')) + ' ' + y.check + '">' +
+          '<div class="bars"><i class="p1" style="height:' + (y.pick / max * 100) + '%"></i><i class="p2" style="height:' + (y.pack / max * 100) + '%"></i><i class="p3" style="height:' + (y.check / max * 100) + '%"></i></div></td>';
+        head += '<th class="' + hc(h) + '">' + pad(h) + (h === cur ? '<em>' + esc(t('partial')) + '</em>' : '') + '</th>';
+      }
+      colgroup += '<col class="c1"></colgroup>'; chart += '<td></td></tr>'; head += '<th class="num">' + esc(t('total')) + '</th></tr>';
+      /* today = true: hours that have not started yet stay empty instead of showing a zero */
+      function line(label, get, cls, today) {
+        var s = '<tr><td class="nowrap ' + (cls || '') + '">' + label + '</td>', tot = 0;
+        for (var j = 0; j < 24; j++) { var v = get(j) || 0; tot += v; s += '<td class="' + hc(j) + ' ' + (cls || '') + '">' + (v ? fmt(v) : (today && j > cur ? '' : '<span class="zero">·</span>')) + '</td>'; }
+        return s + '<td class="num b">' + fmt(tot) + '</td></tr>';
+      }
+      var body = line('<i class="lg p1"></i>' + esc(t('picked')), function (j) { return (hs[j] || {}).pick; }, '', true) +
+        line('<i class="lg p2"></i>' + esc(t('packed')), function (j) { return (hs[j] || {}).pack; }, '', true) +
+        line('<i class="lg p3"></i>' + esc(t('reviewed')), function (j) { return (hs[j] || {}).check; }, '', true) +
+        line(esc(t('received')), function (j) { return (hs[j] || {}).recv; }, 'dim', true);
+      if (e === a && S.hourShip) {
+        body += line(esc(t('shipToday')), function (j) { return S.hourShip.today[j]; }, 'b', true) +
+          line(esc(t('shipYesterday')), function (j) { return S.hourShip.yesterday[j]; }, 'dim') +
+          line(esc(t('shipLastWeek')), function (j) { return S.hourShip.lastWeek[j]; }, 'dim');
+      }
+      var chips = '<span class="chips"><span class="chip' + (e === a ? ' on' : '') + '" data-act="sel" data-id="">' + esc(t('all')) + '</span>' +
+        list.map(function (c) { return '<span class="chip' + (c === e ? ' on' : '') + '" data-act="sel" data-id="' + esc(c.id) + '">' + dot(c.color) + esc(c.name) + '</span>'; }).join('') + '</span>';
+      return card(t('hourly'), t('hourlySub'), '<div class="chiprow">' + chips + '</div><div class="scroll"><table class="tb hrs">' + colgroup + chart + head + body + '</table></div>');
+    }
+
+    /* ---------- events ---------- */
+    root.addEventListener('click', function (e) {
+      var el = e.target.closest ? e.target.closest('[data-act]') : null;
+      if (!el || el.disabled) return;
+      var act = el.getAttribute('data-act');
+      if (act === 'sel') { S.sel = el.getAttribute('data-id'); renderBody(); }
+      else if (act === 'expand') {
+        var id = el.getAttribute('data-id');
+        S.expanded[id] = !S.expanded[id]; renderBody();
+        if (S.expanded[id] && !S.lines[id]) loadLines(id, S.day).then(function () { renderBody(); });
+      }
+    });
+    /* Runs only while the dashboard tab is showing: keeps the status line current and re-reads when the interval is up. */
+    setInterval(function () {
+      if (!S.open) return;
+      renderStatus();
+      if (autoOn() && !S.loading && S.updatedAt && Date.now() >= S.nextAt) reload();
+    }, 1000);
+
+    /* Showing or hiding the tab. The first showing reads everything; later the timer above decides. */
+    function setActive(on) {
+      on = !!on;
+      if (on === S.open) return;
+      S.open = on;
+      if (!on) return;
+      S.authLost = false; renderBody();
+      if (!S.updatedAt && !S.loading) reload();
+    }
+
+    /* ---------- styles ---------- */
+    function css() {
+      return [
+        ':host{all:initial;display:block;height:100%}*{box-sizing:border-box}[hidden]{display:none!important}',
+        '.panel{height:100%;display:flex;flex-direction:column;background:#f3f5f9;color:#1f2733;font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}',
+        '.hd{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;padding:10px 20px;background:#fff;border-bottom:1px solid #e3e7ee}',
+        '.ttl{font-size:17px;font-weight:700}.wh{display:inline-flex;align-items:baseline;gap:8px}.wh b{font-size:15px;padding:2px 10px;border-radius:6px;background:#eef3ff;color:#1f58e6}.wh span{font-size:12px;color:#667085}',
+        '.hd label{display:flex;align-items:center;gap:6px;color:#667085;font-size:12px}',
+        'select{height:30px;padding:0 8px;border:1px solid #d0d5dd;border-radius:6px;background:#fff;color:#1f2733;font:inherit;font-size:13px}',
+        '.btn{height:30px;padding:0 12px;border:1px solid #d0d5dd;border-radius:6px;background:#fff;color:#344054;font:inherit;font-size:13px;cursor:pointer;white-space:nowrap}.btn:hover{border-color:#2f6bff;color:#2f6bff}',
+        '.btn.pri{background:#2f6bff;border-color:#2f6bff;color:#fff}.btn.pri:hover{background:#1f58e6;color:#fff}',
+        '.status{flex:1;min-width:160px;text-align:right;color:#667085;font-size:12px}.bad{color:#d92d20}',
+        '.x{width:30px;height:30px;border:0;border-radius:6px;background:transparent;font-size:16px;color:#475467;cursor:pointer}.x:hover{background:#f2f4f7}',
+        '.body{flex:1;overflow:auto;padding:8px 20px 8px}',
+        '.msg{padding:60px 0;text-align:center;color:#667085;font-size:14px}.notice{margin-bottom:12px;padding:8px 14px;border-radius:8px;background:#fffaeb;border:1px solid #fedf89;color:#93370d}',
+        '.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:10px}',
+        '.kpi{background:#fff;border:1px solid #e3e7ee;border-radius:10px;padding:8px 14px;min-width:0}.kpi .k{font-size:12px;color:#667085}',
+        '.kpi .v{font-size:24px;font-weight:700;line-height:1.2;margin:1px 0}.kpi .s{font-size:12px;color:#667085;line-height:1.35}',
+        '.kpi.ok .v{color:#2f6bff}.kpi.bad .v{color:#d92d20}.kpi.warn .v{color:#b54708}.kpi.good .v{color:#067647}',
+        '.card{background:#fff;border:1px solid #e3e7ee;border-radius:10px;margin-bottom:10px;min-width:0}',
+        '.ch{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;padding:10px 16px 2px}.ch b{font-size:15px}.ch span{font-size:12px;color:#667085}',
+        '.pipe{display:flex;gap:2px;height:28px;margin:6px 16px 2px;border-radius:6px;overflow:hidden}.pipe i{display:flex;align-items:center;justify-content:center;min-width:3px;overflow:hidden}',
+        '.pipe span{font-style:normal;font-size:12px;font-weight:600;color:#1f2733;white-space:nowrap;padding:0 6px}',
+        '.scroll{overflow-x:auto;padding:2px 8px 6px}',
+        '.tb{width:100%;border-collapse:collapse}.tb th{font-size:12px;font-weight:600;color:#667085;text-align:left;padding:6px 8px;border-bottom:1px solid #e3e7ee;white-space:nowrap}',
+        '.tb td{padding:5px 8px;border-bottom:1px solid #f0f2f5;vertical-align:middle}.tb tr:last-child td{border-bottom:0}',
+        '.num{text-align:right!important;white-space:nowrap}.b{font-weight:600}.dim{color:#98a2b3}.nowrap{white-space:nowrap}.zero{color:#d0d5dd}.ok{color:#1f58e6}.badtx{color:#d92d20}.warntx{color:#b54708}',
+        '.click{cursor:pointer}.click:hover td{background:#eef3ff}.grp td{background:#f7f8fa}.sum td{border-top:2px solid #e3e7ee;background:#fafbfc}',
+        '.cd{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}.tw{display:inline-block;width:16px;color:#667085}.sub{padding-left:34px!important}td .sub{padding-left:26px!important;display:inline-block}',
+        '.barcell{width:16%;min-width:90px}.hb{height:12px;background:#f2f4f7;border-radius:3px;overflow:hidden}.hb i{display:block;height:100%}',
+        '.note{padding:0 16px 8px;font-size:12px;color:#667085}',
+        '.chiprow{padding:6px 16px 0}.chips{display:flex;flex-wrap:wrap;gap:6px}.chip{padding:3px 10px;border:1px solid #d0d5dd;border-radius:14px;font-size:12px;cursor:pointer;white-space:nowrap}.chip.on{border-color:#2f6bff;background:#eef3ff;color:#1f58e6;font-weight:600}',
+        /* two cards side by side from 1400px up; tighter cells so both tables fit half the width */
+        '.duo{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;margin-bottom:10px}.duo .card{margin-bottom:0}',
+        '@media (min-width:1400px){.duo{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.duo .tb th{padding:6px 5px}.duo .tb td{padding:5px 5px}.duo .tb th{font-size:11.5px}.duo .barcell{width:11%;min-width:56px}.duo .scroll{padding:2px 6px 6px}.duo .cd{margin-right:3px}}',
+        '.p1{background:#9db8ff}.p2{background:#2f6bff}.p3{background:#12b76a}',
+        '.lg{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px}',
+        /* hourly card: one table, label column + 24 equal hour columns + total */
+        '.hrs{table-layout:fixed;min-width:1340px}.hrs col.c0{width:180px}.hrs col.c1{width:76px}',
+        '.hrs td.hr,.hrs th.hr{text-align:center;padding:6px 1px;white-space:nowrap;overflow:hidden;font-variant-numeric:tabular-nums}',
+        '.hrs td.hr+td.hr,.hrs th.hr+th.hr{border-left:1px solid #f0f2f5}',
+        '.hrs tr.chart td{padding:6px 0 0;border-bottom:0;vertical-align:bottom}.hrs tr.chart td.hr{background:#f8f9fb;border-left:1px solid #fff}',
+        '.hrs .bars{height:100px;display:flex;align-items:flex-end;justify-content:center;gap:2px;padding:0 4px}.hrs .bars i{flex:1;max-width:14px;border-radius:2px 2px 0 0}',
+        '.hrs tr.chart td.cur .bars i{opacity:.6}',
+        '.hrs td.axis{height:100px;padding:6px 8px 0 0!important;text-align:right;font-size:11px;color:#98a2b3}.hrs td.axis span{display:block;height:50px;line-height:1}.hrs td.axis span:last-child{height:0;position:relative;top:-11px}',
+        '.hrs tr.hrow th{border-top:1px solid #d0d5dd;vertical-align:top}.hrs th em{display:block;font-style:normal;font-size:10px;font-weight:500;color:#2f6bff;line-height:1.1}',
+        '.hrs th.cur{color:#2f6bff}.hrs td.cur{background:#f5f8ff}.hrs tr.chart td.cur{background:#eaf0ff}.hrs th.fut{color:#b6bdc9}',
+        /* phone layout */
+        '.ph{font-size:14px}.ph .body{padding:10px 10px 24px;-webkit-overflow-scrolling:touch}.ph .grow{flex:1}',
+        '.ph .kpis{grid-template-columns:1fr 1fr;gap:8px}.ph .kpi{padding:9px 12px}.ph .kpi .k{font-size:13px}.ph .kpi .v{font-size:26px}',
+        '.ph .card{padding:10px 12px}.ph .ch{padding:0 0 2px}.ph .ch b{font-size:16px}',
+        '.ph .row{padding:10px 0;border-top:1px solid #f0f2f5}.ph .ch+.row{border-top:0}.ph .row.tot{border-top:2px solid #e3e7ee}.ph .row.ln{padding:8px 0 8px 22px}',
+        '.ph .rh{display:flex;align-items:baseline;gap:8px}.ph .nm{font-size:15px;font-weight:700}.ph .nm2{font-size:14px;font-weight:600}.ph .big{font-size:18px;font-weight:700}.ph .mut{color:#667085;font-size:13px}.ph .bad{color:#d92d20}',
+        '.ph .sbar{display:flex;gap:1px;height:10px;border-radius:5px;overflow:hidden;margin:6px 0 5px}.ph .sbar i{display:block;min-width:2px}',
+        '.ph .chips2{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:13px;color:#344054}.ph .chips2 b{font-weight:600}.ph .chips2 .cd{width:8px;height:8px;margin-right:4px}',
+        '.ph .hb{height:10px;border-radius:5px;margin:6px 0 4px}.ph .note{padding:8px 0 0}',
+        '.ph .chiprow{padding:4px 0 8px}.ph .chips{flex-wrap:nowrap;overflow-x:auto}.ph .chip{padding:5px 11px;font-size:13px}',
+        '.ph .mh th{text-align:right;padding:6px 4px}.ph .mh td{font-size:14px;text-align:right;padding:7px 4px;white-space:nowrap}.ph .mh th:first-child,.ph .mh td:first-child{text-align:left}',
+        '.ph .mh tr.cur td{background:#f5f8ff;font-weight:700}.ph .mh em{font-style:normal;font-size:11px;font-weight:500;color:#2f6bff}.ph .msg{padding:40px 0}'
+
+      ].join('');
+    }
+
+    return {
+      el: host, setActive: setActive, statusHtml: statusHtml,
+      refresh: function () { S.authLost = false; reload(); },
+      setLang: function (l) { if (l !== S.lang) { S.lang = l; renderBody(); } },
+      autoSec: function () { return S.refreshSec; },
+      setAuto: function (n) { S.refreshSec = n; savePrefs(); S.nextAt = Date.now() + n * 1000; renderStatus(); },
+      wh: function () { return S.wh; }
+    };
+  }
+
+  /* ---------- styles ---------- */
+  function css() {
+    return [
+      ':host{all:initial}*{box-sizing:border-box}[hidden]{display:none!important}',
+      '.fab{position:fixed;left:20px;bottom:20px;z-index:2147483000;height:40px;padding:0 18px;border:0;border-radius:20px;background:#0e9384;color:#fff;font:600 14px/40px -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;box-shadow:0 6px 18px rgba(14,147,132,.35);cursor:pointer}',
+      '.fab:hover{background:#0b7a6e}.fab{touch-action:none;user-select:none;-webkit-user-select:none}.fab.drag{cursor:grabbing;box-shadow:0 10px 26px rgba(14,147,132,.5)}',
+      '.panel{position:fixed;inset:0;z-index:2147483002;display:flex;flex-direction:column;background:#f3f5f9;color:#1f2733;font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}',
+      '.hd{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;padding:10px 20px;background:#fff;border-bottom:1px solid #e3e7ee}',
+      '.ttl{font-size:17px;font-weight:700}.wh{font-size:15px;font-weight:700;padding:2px 10px;border-radius:6px;background:#eef3ff;color:#1f58e6}.muted{color:#667085;font-size:12px}.grow{flex:1}',
+      '.vo{display:inline-block;font-size:12px;font-weight:700;padding:2px 9px;border-radius:6px;background:#f2f4f7;color:#475467;border:1px solid #d0d5dd;white-space:nowrap}.vonly input[data-bind="row"],.vonly input[data-bind="all"],.vonly input[data-bind="down"],.vonly .ch label.ck,.vonly .gh label.ck{display:none}',
+      '.btn{height:30px;padding:0 12px;border:1px solid #d0d5dd;border-radius:6px;background:#fff;color:#344054;font:inherit;font-size:13px;cursor:pointer;white-space:nowrap}.btn:hover{border-color:#2f6bff;color:#2f6bff}',
+      '.btn.pri{background:#2f6bff;border-color:#2f6bff;color:#fff;font-weight:600}.btn.pri:hover{background:#1f58e6;color:#fff}.btn.big{height:36px;padding:0 18px;font-size:14px}',
+      '.btn:disabled,.btn.pri:disabled{background:#f2f4f7;border-color:#e3e7ee;color:#98a2b3;cursor:not-allowed}',
+      '.tabs{display:flex;gap:4px;padding:0 20px;background:#fff;border-bottom:1px solid #e3e7ee}.tab{padding:8px 16px;border-bottom:2px solid transparent;cursor:pointer;color:#667085;font-size:14px}.tab.on{border-color:#2f6bff;color:#1f58e6;font-weight:600}',
+      '.body{flex:1;overflow:auto;padding:16px 20px 40px}.bwrap{flex:1;min-height:0}.hd label{display:flex;align-items:center;gap:6px}.hd select{height:30px;padding:0 8px;border:1px solid #d0d5dd;border-radius:6px;background:#fff;color:#1f2733;font:inherit;font-size:13px}',
+      '.msg{margin-bottom:12px;padding:8px 14px;border-radius:8px;border:1px solid}.msg.bad{background:#fef3f2;border-color:#fecdca;color:#b42318}.msg.warnbox{background:#fffaeb;border-color:#fedf89;color:#93370d}.msg.info{background:#eef3ff;border-color:#c7d7fe;color:#1f58e6}',
+      '.empty{padding:50px 0;text-align:center;color:#667085;font-size:14px}.empty.small{padding:18px 0}.bad{color:#d92d20}',
+      '.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-bottom:14px}',
+      '.kpi{background:#fff;border:1px solid #e3e7ee;border-radius:10px;padding:12px 14px;min-width:0}.kpi .k{font-size:12px;color:#667085}.kpi .v{font-size:26px;font-weight:700;line-height:1.25;margin:2px 0}.kpi .s{font-size:12px;color:#667085}',
+      '.kpi.act .v{color:#2f6bff}.kpi.bad .v{color:#d92d20}',
+      '.card{background:#fff;border:1px solid #e3e7ee;border-radius:10px;margin-bottom:14px;min-width:0}',
+      '.ch{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:12px 16px}.ch b{font-size:15px}.ch .cnt{font-size:13px;color:#667085}.grp{cursor:pointer;user-select:none}.tw{display:inline-block;width:16px;color:#667085}',
+      '.rule{padding:10px 16px;display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;font-size:12px;color:#475467}.rule i{font-style:normal}',
+      '.trial{margin:0 16px 10px;padding:8px 12px;border-radius:8px;background:#fffaeb;border:1px solid #fedf89;color:#93370d;font-size:12px}',
+      '.bar{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:12px 16px;border-top:1px solid #f0f2f5}',
+      'label.ck{display:inline-flex;align-items:center;gap:6px;cursor:pointer}',
+      '.scroll{overflow-x:auto;padding:0 8px 10px}table{width:100%;border-collapse:collapse}',
+      'th{font-size:12px;font-weight:600;color:#667085;text-align:left;padding:7px 8px;border-bottom:1px solid #e3e7ee;white-space:nowrap}',
+      'td{padding:7px 8px;border-bottom:1px solid #f0f2f5;vertical-align:middle;white-space:nowrap}tr:last-child td{border-bottom:0}td.wrap{white-space:normal}tr.off td{opacity:.45}',
+      '.num{text-align:right}.b{font-weight:600}.dim{color:#98a2b3}',
+      '.p{display:inline-block;padding:1px 9px;border-radius:11px;font-size:12px;font-weight:600}.p.vu{background:#fef3f2;color:#b42318}.p.u{background:#fffaeb;color:#b54708}.p.n{background:#f2f4f7;color:#475467}.p.l{background:#f8f9fb;color:#98a2b3;border:1px dashed #d0d5dd}',
+      '.arrow{color:#98a2b3;margin:0 6px}',
+      '.why{display:inline-block;padding:1px 8px;border-radius:4px;font-size:12px;margin-right:4px}.why.hot{background:#f4ebff;color:#6d28d9}.why.over{background:#fef3f2;color:#b42318}.why.dense{background:#eef3ff;color:#1f58e6}.why.thin{background:#f2f4f7;color:#667085}',
+      '.cd{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}',
+      '.wave{display:grid;grid-template-columns:36px minmax(200px,260px) 180px 1fr auto;align-items:center;gap:12px;padding:11px 16px;border-top:1px solid #f0f2f5}',
+      '.wave .no{width:26px;height:26px;border-radius:13px;background:#eef3ff;color:#1f58e6;font-weight:700;display:flex;align-items:center;justify-content:center}.wave .big{font-size:15px;font-weight:700}',
+      '.note{padding:10px 16px 12px;font-size:12px;color:#667085}',
+      '.ov{position:fixed;inset:0;z-index:2147483003;background:rgba(16,24,40,.45);display:flex;align-items:center;justify-content:center;font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;color:#1f2733}',
+      '.dlg{width:540px;max-width:92vw;max-height:88vh;overflow:auto;background:#fff;border-radius:12px;padding:22px 24px}.dlg h3{margin:0 0 12px;font-size:17px}',
+      '.dlg dl{display:grid;grid-template-columns:150px 1fr;gap:8px 12px;margin:0 0 16px}.dlg dt{color:#667085}.dlg dd{margin:0;font-weight:600}',
+      '.dlg .ft{display:flex;justify-content:flex-end;gap:10px;margin-top:4px}.dlg .warn{background:#fffaeb;border:1px solid #fedf89;color:#93370d;border-radius:8px;padding:8px 12px;font-size:12px;margin-bottom:12px}.dlg .warn .ck{display:flex;margin-top:8px;font-weight:600}',
+      '.seg{display:flex;height:10px;border-radius:3px;overflow:hidden;min-width:110px;background:#f2f4f7}.seg i{display:block;height:100%}.gl{border-left:1px solid #f0f2f5}th.ctr{text-align:center}',
+      '.sort{cursor:pointer;user-select:none;-webkit-user-select:none}.sort:hover{color:#1d4ed8}.sort.on{color:#1d4ed8}.sort .ar{font-size:9px;margin-left:3px}.sel{cursor:text;user-select:text;-webkit-user-select:text}.cp{margin-left:6px;padding:0 6px;height:20px;border:1px solid #d0d5dd;border-radius:4px;background:#fff;color:#475467;font-size:11px;line-height:18px;font-weight:500;cursor:pointer;visibility:hidden}tr:hover .cp,.cp.ok{visibility:visible}.cp:hover{color:#1d4ed8;border-color:#1d4ed8}.cp.ok{color:#067647;border-color:#067647}tr.click{cursor:pointer}tr.click:hover td{background:#f5f8ff}tr.sum td{background:#fafbfc;border-top:2px solid #e3e7ee}tr.sum+tr.sum td{border-top:1px solid #e3e7ee}tr.sum.tot td{background:#eef2f7;font-weight:700;border-top:2px solid #c9d1dc}tr.grpc td{background:#f7f8fa}td.sub{padding:4px 8px 12px 30px;background:#fbfcfe}td.sub table th{font-size:11px}td.sub td.tm{white-space:nowrap;font-variant-numeric:tabular-nums}td.sub td.sofar{color:#1f58e6}td.sub tr.sec td{padding-top:10px;font-size:11px;font-weight:700;color:#667085;border-bottom:1px solid #e3e7ee}td.sub tr.fin td{color:#667085}td.sub tr.fin td.b{font-weight:500}.ind{padding-left:22px;font-weight:400}.mid{font-size:19px}',
+      '.fldck{display:flex!important;align-items:flex-start;gap:8px;margin-bottom:12px;font-size:12px;color:#475467}',
+      '.fld{display:block;margin-bottom:12px}.fld span{display:block;font-size:12px;color:#667085;margin-bottom:4px}.fld input{width:100%;height:32px;padding:0 10px;border:1px solid #d0d5dd;border-radius:6px;font:inherit;color:#1f2733}',
+      /* phone layout. The button is drawn while the page is still 1200 wide (shrunk to a third), so it is made three times larger. */
+      '.fab.ph{left:36px;bottom:36px;height:112px;padding:0 48px;border-radius:56px;font-size:38px;line-height:112px}',
+      '.panel.ph{font-size:14px;padding-bottom:env(safe-area-inset-bottom)}.ph .hd{display:block;padding:10px 12px 8px}.ph .r1,.ph .r2{display:flex;align-items:center;gap:8px}.ph .r2{margin-top:6px}.ph .r2 .muted{flex:1;min-width:0}',
+      '.ph .btn{height:36px;padding:0 14px;border-radius:8px;font-size:14px}.ph .btn.sm{height:32px;padding:0 10px;font-size:13px}.ph .btn.x{width:36px;padding:0;border:0;font-size:18px;color:#475467}',
+      '.ph .hd select{height:32px;font-size:16px}.ph .wh{font-size:14px;padding:2px 9px}',
+      '.ph .tabs{padding:0 6px;gap:2px;overflow-x:auto;white-space:nowrap;-webkit-overflow-scrolling:touch;scrollbar-width:none}.ph .tabs::-webkit-scrollbar{display:none}.ph .tab{flex:none;padding:11px 12px}',
+      '.ph .body{padding:10px 10px 24px;-webkit-overflow-scrolling:touch}.ph .kpis{grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}.ph .kpi{padding:9px 12px}.ph .kpi .k{font-size:13px}.ph .kpi .v{font-size:22px}.ph .mid{font-size:15px}',
+      '.ph .card{margin-bottom:10px}.ph .ch{padding:10px 12px 6px}.ph .ch b{font-size:16px}.ph .msg{font-size:13px}.ph .note{padding:8px 12px 10px}.ph .body>.note{padding:4px 2px 0}',
+      '.ph .rule{padding:9px 12px;flex-wrap:nowrap;gap:8px;font-size:13px;cursor:pointer}.ph .rlist{padding:0 12px 10px;font-size:13px;color:#475467}.ph .rlist div{padding:4px 0}',
+      '.ph .gh{display:flex;align-items:center;gap:8px;padding:10px 12px}.ph input[type=checkbox]{width:22px;height:22px;flex:none;margin:0;accent-color:#2f6bff}',
+      '.ph .it{display:flex;gap:10px;padding:10px 12px;border-top:1px solid #f0f2f5}.ph .it.off{opacity:.45}.ph .m{flex:1;min-width:0}',
+      '.ph .l1,.ph .rh{display:flex;align-items:baseline;gap:8px}.ph .code,.ph .nm{font-size:15px;font-weight:700}.ph .cnt{font-size:13px;color:#667085}.ph .l2{font-size:13px;color:#475467;margin:1px 0 5px;overflow-wrap:anywhere}',
+      '.ph .chg{display:flex;align-items:center;gap:4px 6px;flex-wrap:wrap}.ph .arrow{margin:0}.ph .why{margin-right:0}',
+      '.ph .more{padding:10px 12px;border-top:1px solid #f0f2f5;font-size:13px;color:#1f58e6;text-align:center;cursor:pointer}',
+      '.foot{background:#fff;border-top:1px solid #e3e7ee;padding:10px 12px 12px}.foot .r{display:flex;gap:8px}.ph .foot .btn{height:46px;font-size:15px}.ph .foot .btn.pri{flex:1;min-width:0;white-space:normal;line-height:1.2}.foot .last{margin-top:6px;font-size:12px;color:#667085}',
+      '.ph .row{padding:10px 12px;border-top:1px solid #f0f2f5}.ph .big{font-size:18px;font-weight:700}.ph .mut{color:#667085;font-size:13px}',
+      '.ph .chips{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:13px;color:#344054;margin-top:4px}.ph .chips b{font-weight:600}',
+      '.ph .no{width:24px;height:24px;border-radius:12px;background:#eef3ff;color:#1f58e6;font-weight:700;font-size:13px;display:inline-flex;align-items:center;justify-content:center;flex:none;align-self:center}',
+      '.ph .sortbar{display:flex;align-items:center;gap:8px;margin-bottom:8px;font-size:13px;color:#667085}.ph .sortbar select{flex:1;min-width:0;height:36px;padding:0 8px;border:1px solid #d0d5dd;border-radius:8px;background:#fff;color:#1f2733;font-size:16px}',
+      '.ph .pc{padding:10px 12px}.ph .pc>.rh{align-items:center}.ph .trio{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:8px 0 6px}.ph .trio.four{grid-template-columns:repeat(4,1fr)}.ph .trio.four>div{padding:6px}.ph .trio.four .k{font-size:11px}',
+      '.ph .trio>div{background:#f7f8fa;border-radius:8px;padding:6px 8px;min-width:0}.ph .trio .k{font-size:12px;color:#667085;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ph .trio .v{font-size:17px;font-weight:700;line-height:1.2}.ph .trio .s{font-size:12px;color:#667085}',
+      '.ph .seg{height:10px;border-radius:5px;margin:2px 0 5px;min-width:0}.ph .cp{visibility:visible;height:28px;padding:0 10px;font-size:12px;line-height:26px;margin-left:0}',
+      '.ph .card.tot{background:#eef2f7;border-color:#c9d1dc}.ph .card.tot .trio>div{background:#fff}.ph .ot{padding:8px 0 2px;border-top:1px solid #f0f2f5;margin-top:8px}.ot.fin .code{color:#667085;font-weight:500}.pc .sec{margin-top:12px;padding-top:8px;border-top:1px solid #e3e7ee;font-size:12px;font-weight:700;color:#667085}.ot .tm{color:#344054}.ph .names{margin-top:4px;display:flex;flex-wrap:wrap;gap:4px}',
+      '.ov.ph{align-items:flex-end}.ph .dlg{width:100%;max-width:100%;max-height:86vh;border-radius:18px 18px 0 0;padding:18px 16px calc(18px + env(safe-area-inset-bottom));font-size:15px}',
+      '.ph .dlg dl{grid-template-columns:auto 1fr;gap:10px 12px}.ph .dlg dd{text-align:right}.ph .dlg .ft{gap:8px}.ph .dlg .ft .btn{flex:1;height:48px;font-size:16px;padding:0 8px}.ph .dlg .ft .grow{display:none}.ph .dlg .warn{font-size:13px}.ph .fld input{height:40px;font-size:16px}'
+
+    ].join('');
+  }
+})();
