@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lecangs WMS 2C Outbound Assistant
 // @namespace    lecangs.wms.outbound-assistant
-// @version      1.3.4
+// @version      1.3.5
 // @description  View-only: Large Parcel 2C dashboard (stages, completion, hourly work), suggested picking-task priorities and waves, load per picker and per carrier. It only reads; it never changes WMS.
 // @homepageURL  https://github.com/conanlee007/warehouse-userscripts
 // @updateURL    https://raw.githubusercontent.com/conanlee007/warehouse-userscripts/main/wms-2c-outbound-assistant.user.js
@@ -253,11 +253,18 @@
   }
 
   /* ---------- picking tasks and the priority rule ---------- */
+  /* C / NC of a picking task, as the WMS list shows it: itemAttributeLabel is "C" or "NC"; the enum behind it is NO_AHS = C, AHS = NC.
+     Empty when the task is not split by it. */
+  function cncOf(x) {
+    var l = String(x.itemAttributeLabel || '').trim().toUpperCase();
+    return l === 'C' || l === 'NC' ? l : x.itemAttribute === 'AHS' ? 'NC' : x.itemAttribute === 'NO_AHS' ? 'C' : '';
+  }
+  function cncChip(x) { return x.cnc ? '<span class="cnc ' + (x.cnc === 'NC' ? 'nc' : 'c') + '" title="C / NC">' + x.cnc + '</span>' : ''; }
   function normTask(x) {
     var cur = String(x.priorityLabel || 'NORMAL').trim();
     return {
       id: String(x.id), code: x.code || '', wave: x.sourceCode || '', status: x.taskStatus, statusLabel: x.taskStatusLabel || x.taskStatus,
-      orders: +x.orderNum || 0, skus: +x.itemClassNum || 0, carrier: x.wmsCarrierName || '', line: x.wmsLineName || '', zone: x.warehouseAreaCodes || '', level: x.locationTypeLabel || '',
+      orders: +x.orderNum || 0, skus: +x.itemClassNum || 0, carrier: x.wmsCarrierName || '', line: x.wmsLineName || '', cnc: cncOf(x), zone: x.warehouseAreaCodes || '', level: x.locationTypeLabel || '',
       picker: (x.assignee && x.assignee.username) || '', worker: (x.worker && x.worker.username) || '', single: x.category === 'SINGLE_LOCATION', start: x.startPickTime || x._startPickTime || '', end: x.endPickTime || x._endPickTime || '',
       over: x.overtimeStrLabel === 'Yes', cur: RANK[cur] == null ? 'NORMAL' : cur,
       eligible: !x.agvType && (!x.pickTaskType || x.pickTaskType === 'NORMAL')     // WMS itself leaves AGV and urgent picking tasks out of Adjust priority
@@ -855,7 +862,7 @@
     /* One task line under a picker: open tasks have no end time, awaiting ones no start time either. */
     function subRow(x) {
       var fin = x.kind === 'dn', dim = '<span class="dim">·</span>';
-      return '<tr' + (fin ? ' class="fin"' : '') + '><td class="b">' + esc(x.code) + '</td><td>' + dot(carrierColor(x.carrier)) + esc(x.carrier + ' / ' + x.line) + '</td><td>' + esc(x.statusLabel) + '</td><td class="tm">' + (esc(tmText(x.start, day)) || dim) + '</td><td class="tm">' + (fin ? esc(tmText(x.end, day)) || dim : dim) +
+      return '<tr' + (fin ? ' class="fin"' : '') + '><td class="b">' + esc(x.code) + '</td><td>' + dot(carrierColor(x.carrier)) + esc(x.carrier + ' / ' + x.line) + cncChip(x) + '</td><td>' + esc(x.statusLabel) + '</td><td class="tm">' + (esc(tmText(x.start, day)) || dim) + '</td><td class="tm">' + (fin ? esc(tmText(x.end, day)) || dim : dim) +
         '</td><td class="tm' + (fin ? '' : ' sofar') + '"' + (fin ? '' : ' title="' + esc(t('soFarTip')) + '"') + '>' + (esc(usedText(x)) || dim) + '</td><td class="num">' + x.orders + '</td><td class="num">' + x.skus + '</td><td class="num">' + (visitsOf(x) || '…') + '</td><td>' + esc(x.zone) + '</td><td>' + chip(x.cur) + (!fin && x.over ? ' <span class="why over">' + esc(t('overdue')) + '</span>' : '') + '</td></tr>';
     }
     list.forEach(function (p) {
@@ -900,7 +907,7 @@
     function otItem(x) {
       var fin = x.kind === 'dn', a = tmText(x.start, day), b = fin ? tmText(x.end, day) : '', u = usedText(x);
       return '<div class="ot' + (fin ? ' fin' : '') + '"><div class="l1"><span class="code">' + esc(x.code) + '</span><span class="grow"></span><span class="cnt">' + x.orders + ' ' + esc(t('orders')) + ' · ' + x.skus + ' SKU</span></div>' +
-        '<div class="l2">' + dot(carrierColor(x.carrier)) + esc(x.carrier + ' / ' + x.line) + ' · ' + esc(x.statusLabel) + (x.zone ? ' · ' + esc(x.zone) : '') + '</div>' +
+        '<div class="l2">' + dot(carrierColor(x.carrier)) + esc(x.carrier + ' / ' + x.line) + cncChip(x) + ' · ' + esc(x.statusLabel) + (x.zone ? ' · ' + esc(x.zone) : '') + '</div>' +
         (a || b ? '<div class="l2 tm">' + esc(t('cStart')) + ' ' + esc(a || '—') + (fin ? ' → ' + esc(t('cEnd')) + ' ' + esc(b || '—') : '') + (u ? ' · ' + (fin ? esc(t('cUsed')) + ' ' : '') + '<b>' + esc(u) + '</b>' : '') + '</div>' : '') +
         '<div class="chg">' + chip(x.cur) + (!fin && x.over ? '<span class="why over">' + esc(t('overdue')) + '</span>' : '') + '<span class="cnt">' + esc(t('cVisits')) + ' ' + (visitsOf(x) || '…') + '</span></div></div>';
     }
@@ -1699,7 +1706,7 @@
       '.num{text-align:right}.b{font-weight:600}.dim{color:#98a2b3}',
       '.p{display:inline-block;padding:1px 9px;border-radius:11px;font-size:12px;font-weight:600}.p.vu{background:#fef3f2;color:#b42318}.p.u{background:#fffaeb;color:#b54708}.p.n{background:#f2f4f7;color:#475467}.p.l{background:#f8f9fb;color:#98a2b3;border:1px dashed #d0d5dd}',
       '.arrow{color:#98a2b3;margin:0 6px}',
-      '.why{display:inline-block;padding:1px 8px;border-radius:4px;font-size:12px;margin-right:4px}.why.hot{background:#f4ebff;color:#6d28d9}.why.over{background:#fef3f2;color:#b42318}.why.dense{background:#eef3ff;color:#1f58e6}.why.thin{background:#f2f4f7;color:#667085}',
+      '.cnc{display:inline-block;margin-left:6px;padding:0 6px;border-radius:4px;font-size:11px;font-weight:700;line-height:17px}.cnc.c{background:#fef0c7;color:#b54708}.cnc.nc{background:#e0eaff;color:#1f58e6}.why{display:inline-block;padding:1px 8px;border-radius:4px;font-size:12px;margin-right:4px}.why.hot{background:#f4ebff;color:#6d28d9}.why.over{background:#fef3f2;color:#b42318}.why.dense{background:#eef3ff;color:#1f58e6}.why.thin{background:#f2f4f7;color:#667085}',
       '.cd{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}',
       '.wave{display:grid;grid-template-columns:36px minmax(200px,260px) 180px 1fr auto;align-items:center;gap:12px;padding:11px 16px;border-top:1px solid #f0f2f5}',
       '.wave .no{width:26px;height:26px;border-radius:13px;background:#eef3ff;color:#1f58e6;font-weight:700;display:flex;align-items:center;justify-content:center}.wave .big{font-size:15px;font-weight:700}',
