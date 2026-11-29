@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         4Dock WCS Live Report
 // @namespace    lecangs.wcs.live-report
-// @version      1.3.1
+// @version      1.3.2
 // @description  Hourly sort volume, per-lane and per-line reports built from the WCS Scan Log (read-only).
 // @homepageURL  https://github.com/conanlee007/warehouse-userscripts
 // @updateURL    https://raw.githubusercontent.com/conanlee007/warehouse-userscripts/main/wcs-live-report.user.js
@@ -40,11 +40,12 @@
   var REJ_WINDOW_MIN = 10;    // minutes before and after a reject that count as "what the sorter was running then"
   var TASK_DAYS_BACK = 7;     // how many earlier days of tasks to read when today's do not cover the scans
   var PREF_KEY = 'wcsLiveReport.prefs';
+  var FAB_KEY = 'wcsLiveReport.fabPos';
 
   /* ---------- text ---------- */
   var TEXT = {
     en: {
-      fab: 'Live Report', title: 'Live Sort Report', device: 'Device', date: 'Date', today: 'Today', auto: 'Auto-refresh', off: 'Off',
+      fab: 'Live Report', fabTip: 'Click to open; drag to move it', title: 'Live Sort Report', device: 'Device', date: 'Date', today: 'Today', auto: 'Auto-refresh', off: 'Off',
       refresh: 'Refresh', close: 'Close', tabReport: 'Report', tabLog: 'Scan Log', updated: 'Updated', records: 'records', nextIn: 'next refresh in',
       loading: 'Loading', inducted: 'Inducted', sorted: 'Sorted', rejects: 'Rejects', dataRej: 'Data', unconf: 'Equipment', rate: 'Success rate',
       thisHour: 'This hour', lastHour: 'Last hour', peak: 'Peak hour', avg: 'Avg per active hour', pace: 'pace', soFar: 'so far',
@@ -59,7 +60,7 @@
       cached: 'from local cache', cacheInfo: 'Local cache', deviceDays: 'device-days', keptFor: 'kept for', days: 'days', clearCache: 'Clear cache', cacheOff: 'Local cache is not available in this browser window, so every load reads from WCS.', tabFleet: 'All Sorters', fleetTitle: 'All sorters today', fleetSub: 'each site counts its own local day · click a row to open that sorter', site: 'Warehouse', localTime: 'Local time', status: 'Status', running: 'Running', idle: 'Idle', offline: 'Offline', runningNow: 'Running now', hourlyLocal: 'By hour (local 00–23)', loadFailed: 'load failed', kicked: 'This account was signed in somewhere else, so this session ended. Sign in again, then press Refresh.', rejectReasons: 'Reject reasons', noSorter: 'No device found for this account.', unknown: 'Unknown', partial: 'in progress', dgPending: 'checking…', dgNoTrk: 'No barcode that matches a sort task was read, only:', dgMulti: '{0} tracking numbers read together (packages too close)', dgNoTask: 'no sort task in WCS (last 45 days)', dgOpen: 'is open now', dgClosed: 'is closed now', dgOtherPlan: 'not in the active plan "{0}"; it is lane {2} in plan "{1}"', dgNoLane: 'this line has no lane in any lane plan', dgLineRunning: 'this line was running then (lane {0})', dgRunning: 'the sorter was running {0} then', dgMis: 'assigned to lane {0} but landed in the reject lane', dgGap: 'only {0} s from the next package', dgLater: 'sorted later at {0} to lane {1}', dgEarlier: 'already sorted at {0} to lane {1}, so this is a second pass', dgNotYet: 'not sorted that day', dgTimes: 'rejected {0} times that day', diagnosis: 'Diagnosis'
     },
     zh: {
-      fab: '实时报表', title: '分拣实时报表', device: '设备', date: '日期', today: '今天', auto: '自动刷新', off: '关闭',
+      fab: '实时报表', fabTip: '点击打开；按住拖动可以挪位置', title: '分拣实时报表', device: '设备', date: '日期', today: '今天', auto: '自动刷新', off: '关闭',
       refresh: '刷新', close: '关闭', tabReport: '报表', tabLog: '扫描记录', updated: '更新于', records: '条记录', nextIn: '下次刷新',
       loading: '加载中', inducted: '上线量', sorted: '分拣成功', rejects: '异常排出', dataRej: '业务异常', unconf: '设备异常', rate: '成功率',
       thisHour: '本小时', lastHour: '上一小时', peak: '峰值小时', avg: '每小时平均（有作业的小时）', pace: '按此速度', soFar: '截至目前',
@@ -649,7 +650,51 @@
   function renderFab() {
     $fab.hidden = S.open || !/^\/wcs(\/|$)/.test(location.pathname) || !token();
     $fab.textContent = t('fab');
+    $fab.title = t('fabTip');
+    placeFab();
   }
+
+  /* ---------- movable button ----------
+     The button can be dragged anywhere; its place is kept on this computer as a fraction of the free width / height,
+     so it stays on screen when the window is resized. Nothing saved = the default bottom-right corner. */
+  var fabPos = null, fabDragAt = 0;
+  try { fabPos = JSON.parse(localStorage.getItem(FAB_KEY) || 'null'); } catch (e) { fabPos = null; }
+  if (!fabPos || typeof fabPos !== 'object') fabPos = null;
+  function placeFab() {
+    if (!fabPos || $fab.hidden) return;
+    var w = $fab.offsetWidth, h = $fab.offsetHeight, vw = window.innerWidth, vh = window.innerHeight;
+    if (!w || !h) return;
+    $fab.style.left = Math.round(Math.max(0, Math.min(1, +fabPos.x || 0)) * Math.max(0, vw - w)) + 'px';
+    $fab.style.top = Math.round(Math.max(0, Math.min(1, +fabPos.y || 0)) * Math.max(0, vh - h)) + 'px';
+    $fab.style.right = 'auto'; $fab.style.bottom = 'auto';
+  }
+  (function () {
+    var start = null, moved = false;
+    $fab.addEventListener('pointerdown', function (e) {
+      if (e.button) return;
+      var r = $fab.getBoundingClientRect();
+      /* a finger wobbles more than a mouse, so a touch needs a longer move before it counts as a drag */
+      start = { x: e.clientX, y: e.clientY, left: r.left, top: r.top, id: e.pointerId, slop: e.pointerType === 'touch' ? 24 : 6 }; moved = false;
+      try { $fab.setPointerCapture(e.pointerId); } catch (err) { /* older browsers */ }
+    });
+    $fab.addEventListener('pointermove', function (e) {
+      if (!start || e.pointerId !== start.id) return;
+      var dx = e.clientX - start.x, dy = e.clientY - start.y;
+      if (!moved && Math.abs(dx) < start.slop && Math.abs(dy) < start.slop) return;
+      moved = true; $fab.classList.add('drag');
+      var w = $fab.offsetWidth, h = $fab.offsetHeight, fw = Math.max(1, window.innerWidth - w), fh = Math.max(1, window.innerHeight - h);
+      fabPos = { x: Math.max(0, Math.min(fw, start.left + dx)) / fw, y: Math.max(0, Math.min(fh, start.top + dy)) / fh };
+      placeFab(); e.preventDefault();
+    });
+    function end(e) {
+      if (!start || e.pointerId !== start.id) return;
+      start = null; $fab.classList.remove('drag');
+      if (moved) { fabDragAt = Date.now(); try { localStorage.setItem(FAB_KEY, JSON.stringify(fabPos)); } catch (err) { /* private mode */ } }
+    }
+    $fab.addEventListener('pointerup', end);
+    $fab.addEventListener('pointercancel', end);
+    window.addEventListener('resize', placeFab);
+  })();
   function renderHeader() {
     var dev = curDev(), today = dev ? nowIn(dev.tz).date : '';
     var devOpts = S.devices.map(function (d) {
@@ -1127,6 +1172,7 @@
     var el = e.target.closest ? e.target.closest('[data-act]') : null;
     if (!el || el.disabled) return;
     var act = el.getAttribute('data-act');
+    if (act === 'open' && Date.now() - fabDragAt < 500) return;
     if (act === 'open') { S.open = true; S.authLost = false; $panel.hidden = false; renderFab(); renderHeader(); if (!S.devices.length) init(); else { if (syncDeviceFromUrl()) S.tab = 'report'; S.date = S.date || nowIn(curDev().tz).date; renderHeader(); renderBody(); reload(S.tab === 'fleet' || !!S.model); } }
     else if (act === 'close') { S.open = false; $panel.hidden = true; renderFab(); flushAll(); }
     else if (act === 'refresh') { S.authLost = false; S.manual = true; if (!S.devices.length) init(); else reload(S.tab === 'fleet' || !!S.model); }
@@ -1183,7 +1229,7 @@
     return [
       ':host{all:initial}*{box-sizing:border-box}[hidden]{display:none!important}',
       '.fab{position:fixed;right:20px;bottom:20px;z-index:2147483000;height:40px;padding:0 18px;border:0;border-radius:20px;background:#2f6bff;color:#fff;font:600 14px/40px -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;box-shadow:0 6px 18px rgba(47,107,255,.35);cursor:pointer}',
-      '.fab:hover{background:#1f58e6}',
+      '.fab:hover{background:#1f58e6}.fab{touch-action:none;user-select:none;-webkit-user-select:none}.fab.drag{cursor:grabbing;box-shadow:0 10px 26px rgba(47,107,255,.5)}',
       '.panel{position:fixed;inset:0;z-index:2147483001;display:flex;flex-direction:column;background:#f3f5f9;color:#1f2733;font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}',
       '.hd{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;padding:10px 20px;background:#fff;border-bottom:1px solid #e3e7ee}',
       '.ttl{font-size:17px;font-weight:700;margin-right:6px}',
