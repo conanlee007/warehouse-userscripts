@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lecangs WMS 2C Outbound Assistant
 // @namespace    lecangs.wms.outbound-assistant
-// @version      1.4.0
+// @version      1.5.0
 // @description  View-only: Large Parcel 2C dashboard (stages, completion, hourly work), suggested picking-task priorities and waves, load per picker and per carrier. It only reads; it never changes WMS.
 // @homepageURL  https://github.com/conanlee007/warehouse-userscripts
 // @updateURL    https://raw.githubusercontent.com/conanlee007/warehouse-userscripts/main/wms-2c-outbound-assistant.user.js
@@ -21,6 +21,7 @@
  *   GET  /api/warehouse/get                               the warehouse the session is on
  *   GET  /api/wmsCarrier/getWmsCarrierList, /getDirectsCascader/{id}   carriers and their lines
  *   POST /api/outbound/pick/queryPickTaskByPage           picking tasks (Unassigned, Awaiting Pick, Picking, completed today)
+ *   POST /api/i18n/enums?enumClazz=OutboundDeadlineEnum   the options of the WMS "Outbound deadline" filter (to find "Overdue tomorrow" = due today)
  *   POST /api/outbound/pack/pageSearch, /statusCount       pack tasks (packer tab): open ones, and those finished today
  *   POST /api/outbound/pick/queryPickDetail               the locations of one picking task; asked once per task, then kept on this computer
  *   POST /api/outbound/wave/analysis/countOrder, /queryByPage, /summaryAll   the pool waiting to be waved
@@ -59,6 +60,7 @@
     tree: '/api/wmsCarrier/getDirectsCascader/',
     pickPage: '/api/outbound/pick/queryPickTaskByPage',
     pickDetail: '/api/outbound/pick/queryPickDetail',
+    enums: '/api/i18n/enums?enumClazz=',
     packPage: '/api/outbound/pack/pageSearch',
     packCount: '/api/outbound/pack/statusCount',
     adjust: '',
@@ -79,7 +81,7 @@
   var LNAME = { VERY_URGENT: 'Very Urgent', URGENT: 'Urgent', NORMAL: 'Normal', TRIVIAL: 'Low' };
   var LCLS = { VERY_URGENT: 'vu', URGENT: 'u', NORMAL: 'n', TRIVIAL: 'l' };
 
-  var DEFAULT_RULES = { hotLines: ['HOT(Priority)'], singleSkuMax: 1, thirdFirst: true, includeDown: true, waveQty: [10, 5], split: ['FedEx / Local hub'] };
+  var DEFAULT_RULES = { strategy: 'overdue', hotLines: ['HOT(Priority)'], singleSkuMax: 1, thirdFirst: true, includeDown: true, waveQty: [10, 5], split: ['FedEx / Local hub'] };
 
   var TEXT = {
     zh: {
@@ -89,6 +91,10 @@
       packNote: '开始时间 = 他今天第一张打包单的开始时间。今天已完成 = 今天创建并完成的打包单。C / NC 取 WMS 打包单上的值，没有就不显示。SKU 数取自对应的拣货单，"·" 表示还不知道。',
       justDone: '刚完成', justDoneTip: '两次读取之间完成的；准确的结束时间在下一次完整读取后出现（最多 5 分钟）',
       tooSoon: '{n} 秒前刚读过，{m} 秒后可以再读（多人同时使用时减轻 WMS 负担）。现在显示的是上次读到的数据。', autoEvery: '这个页签显示时每 {n} 分钟自动刷新', slowNote: 'WMS 响应慢，已自动放慢',
+      strat: '策略', stOver: '超时优先', stEff: '效率优先', ro1: '已超时', ro2: '今天到期（明天超时）', ro3: '没到期的：SKU 不超过 {n} 个，或线路是', dueToday: '今天到期', whyRest: '没到期，不是 HOT，{n} 个 SKU',
+      mustFirstO: '已超时、还不是最急', dueLow: '今天到期还没到 Urgent', dueVia: '"今天到期"取自 WMS 出库截止筛选的选项', effOnly: '（只用于"效率优先"策略）',
+      dueNone: 'WMS 的出库截止选项里没找到"明天超时"，所以"今天到期"这一档是空的。WMS 给出的选项：', dueFail: '读不到 WMS 的出库截止选项，所以"今天到期"这一档是空的。',
+      dueAll: '所有拣货单都被 WMS 算成今天到期（也可能是筛选没有生效），这个标记分不出先后，所以"今天到期"这一档留空。可以在 WMS 拣货单列表用"出库截止"筛选核对。',
       fabTip: '点击打开；按住拖动可以挪位置', vo: '只读版', voNote: '只读版：只显示数据，不调优先级，也不汇波。',
       tabBoard: '2C 看板', titleS: '2C 出库助手', sortBy: '排序', hiLo: '从多到少', loHi: '从少到多', taken: '张已领', showMore: '再显示 {n} 张', showLess: '收起', ruleTap: '四档规则，点开看', waveDesk: '手机上只显示建议；汇波请在电脑上做。', allS: '全选', auto: '自动刷新', off: '关闭', pickingNow: '正在拣货', tabPrio: '拣货优先级', tabWave: '汇波', tabLog: '操作记录', loading: '读取中', notRead: '还没有读取，点"刷新"。',
       signIn: '未登录或会话已失效。请先登录 WMS，再点刷新。', whChanged: 'WMS 当前仓库变了，已按新仓库重新读取，请重新核对：', staleReloaded: '数据超过 3 分钟，已重新读取并重新计算。请再核对一遍，然后再点执行。',
@@ -104,7 +110,7 @@
       warnPrio: '提交后会立刻改到 WMS 上。执行完会重新读取核对，可以用"撤销上一次"改回去。', oneTask: '首次试运行，只提交这 1 张', excluded: '不含 AGV 和紧急拣货任务',
       resPrio: '调整结果', sent: '已提交', verified: '核对一致', mismatch: '没有变成预期档位', gone: '已不在待拣 / 未分配（可能已开始拣货）', failed: '提交失败',
       undoNone: '没有可以撤销的记录。', undoSkip: '已经不在原档位或已开始拣货的会跳过。', undone: '已撤销',
-      poolAll: '待汇波（大件单品）', poolSame: '和 Create Wave(L) 页面同一个范围', poolOver: '其中已超时', mustToday: '当天必须赶上', wavedToday: '今天已汇波', waves: '波', pickTasks: '张拣货单', sugWaves: '建议的波次', sugOrder: '先超时，再大单',
+      poolAll: '待汇波（大件单品）', poolSame: '和 Create Wave(L) 页面同一个范围', poolOver: '其中已超时', mustToday: '当天必须赶上', wavedToday: '今天已汇波', waves: '波', pickTasks: '张拣货单', sugWaves: '建议的波次', sugOrder: '先超时，再今天到期，再大单',
       poolTitle: '待汇波的池子', poolSub: '按线路；拆 C / NC 的线路各占一行', cPool: '待汇波', perSku: '每 SKU', one: '1 单', sugTitle: '建议的波次', sugSub: '从上往下做；一次执行一波', preview: '预览并汇波',
       qty: 'Products QTY ≥ {n}', skus: '个 SKU', avg: '平均每 SKU', sugNote: '零散单（每 SKU 不到 {n} 单）不主动建议，上表看得到数量；需要时在"规则设置"里把门槛调低。', noPool: '没有待汇波的单。', noSug: '按当前规则没有建议的波次。',
       dlgWave: '确认汇波', line: '线路', cond: '条件', condBase: '大件单品 · Brand New · 无 Pack Slip', warnWave: '数量来自 WMS 的汇总接口。提交后 WMS 会生成波次和拣货单；汇完这里会显示成功、失败和缺货的 SKU。',
@@ -128,6 +134,10 @@
       packNote: 'Start time = start of his first pack task today. Done today = pack tasks created and finished today. C / NC is what WMS has on the pack task; nothing is shown when it has none. SKUs come from the matching pick task; "·" = not known yet.',
       justDone: 'Just finished', justDoneTip: 'Finished between two reads; the exact end time shows after the next full read (5 min at most)',
       tooSoon: 'Read {n} s ago; it can be read again in {m} s (this keeps the load on WMS low when many people use it). Showing the data from the last read.', autoEvery: 'auto-refresh every {n} min while this tab is showing', slowNote: 'WMS is answering slowly: slowed down',
+      strat: 'Strategy', stOver: 'Overdue first', stEff: 'Efficiency first', ro1: 'overdue', ro2: 'due today (overdue tomorrow)', ro3: 'not due: at most {n} SKU, or line', dueToday: 'Due today', whyRest: 'not due, not HOT, {n} SKUs',
+      mustFirstO: 'Overdue, not yet top', dueLow: 'Due today not yet Urgent', dueVia: '"Due today" = the WMS Outbound deadline option', effOnly: '(Efficiency first only) ',
+      dueNone: 'No "Overdue tomorrow" option was found in the WMS Outbound deadline filter, so the "due today" level is empty. Options WMS gave:', dueFail: 'The WMS Outbound deadline options could not be read, so the "due today" level is empty.',
+      dueAll: 'WMS returned every picking task as due today (or did not apply the filter), so the mark tells nothing and the "due today" level is left empty. You can check with the Outbound deadline filter of the WMS picking list.',
       fabTip: 'Click to open; drag to move it', vo: 'View only', voNote: 'View-only version: it shows data and does not change priorities or make waves.',
       tabBoard: '2C Dashboard', titleS: '2C Outbound', sortBy: 'Sort by', hiLo: 'High → low', loHi: 'Low → high', taken: 'taken', showMore: 'Show {n} more', showLess: 'Show fewer', ruleTap: '4 levels · tap to see', waveDesk: 'On the phone waves are shown only. Make them on the computer.', allS: 'All', auto: 'Auto-refresh', off: 'Off', pickingNow: 'picking now', tabPrio: 'Pick priority', tabWave: 'Waves', tabLog: 'Log', loading: 'Reading', notRead: 'Nothing read yet. Press Refresh.',
       signIn: 'Not signed in, or the session ended. Sign in to WMS, then press Refresh.', whChanged: 'WMS is now on another warehouse. Everything was read again for it, please check again:', staleReloaded: 'The data was older than 3 minutes, so it was read and calculated again. Check it once more, then press the button again.',
@@ -143,7 +153,7 @@
       warnPrio: 'This changes WMS right away. Afterwards the tasks are read again and checked; "Undo last" puts them back.', oneTask: 'First trial, only this one task is submitted', excluded: 'AGV and urgent picking tasks are left out',
       resPrio: 'Result', sent: 'Submitted', verified: 'checked OK', mismatch: 'not at the expected level', gone: 'no longer awaiting / unassigned (picking may have started)', failed: 'Submit failed',
       undoNone: 'Nothing to undo.', undoSkip: 'Tasks that are no longer at that level, or already being picked, are skipped.', undone: 'undone',
-      poolAll: 'Waiting to be waved (large, single)', poolSame: 'same scope as the Create Wave(L) page', poolOver: 'Of which overdue', mustToday: 'must ship today', wavedToday: 'Waved today', waves: 'waves', pickTasks: 'pick tasks', sugWaves: 'Suggested waves', sugOrder: 'overdue first, then big SKUs',
+      poolAll: 'Waiting to be waved (large, single)', poolSame: 'same scope as the Create Wave(L) page', poolOver: 'Of which overdue', mustToday: 'must ship today', wavedToday: 'Waved today', waves: 'waves', pickTasks: 'pick tasks', sugWaves: 'Suggested waves', sugOrder: 'overdue, then due today, then big SKUs',
       poolTitle: 'The pool', poolSub: 'per line; lines split by C / NC take one row each', cPool: 'To wave', perSku: 'per SKU', one: '1 order', sugTitle: 'Suggested waves', sugSub: 'work from the top; one wave at a time', preview: 'Preview and wave',
       qty: 'Products QTY ≥ {n}', skus: 'SKUs', avg: 'avg per SKU', sugNote: 'Scattered orders (under {n} per SKU) are not suggested; the table shows how many there are. Lower the threshold in Rules if needed.', noPool: 'Nothing is waiting to be waved.', noSug: 'No wave to suggest under the current rules.',
       dlgWave: 'Confirm wave', line: 'Line', cond: 'Condition', condBase: 'Large, single · Brand New · no Pack Slip', warnWave: 'The numbers come from the WMS summary call. After submitting, WMS creates the wave and its pick tasks; the result shows here with failures and short SKUs.',
@@ -169,7 +179,7 @@
     function list(v, d) { return Array.isArray(v) && v.length ? v.map(function (x) { return String(x).trim(); }).filter(Boolean) : d.slice(); }
     function num(v, d) { v = +v; return v > 0 ? v : d; }
     var qty = (Array.isArray(r.waveQty) ? r.waveQty : DEFAULT_RULES.waveQty).map(Number).filter(function (n) { return n >= 2; }).sort(function (a, b) { return b - a; });
-    return { hotLines: list(r.hotLines, DEFAULT_RULES.hotLines), singleSkuMax: Math.round(num(r.singleSkuMax, DEFAULT_RULES.singleSkuMax)), thirdFirst: r.thirdFirst !== false,
+    return { strategy: r.strategy === 'efficiency' ? 'efficiency' : 'overdue', hotLines: list(r.hotLines, DEFAULT_RULES.hotLines), singleSkuMax: Math.round(num(r.singleSkuMax, DEFAULT_RULES.singleSkuMax)), thirdFirst: r.thirdFirst !== false,
       includeDown: r.includeDown !== false, waveQty: qty.length ? qty.filter(function (n, i) { return qty.indexOf(n) === i; }) : DEFAULT_RULES.waveQty.slice(), split: Array.isArray(r.split) ? list(r.split, []) : DEFAULT_RULES.split.slice() };
   }
   /* Phone: a narrow screen. WMS fixes its page width at 1200, so a phone shrinks everything to about a third.
@@ -293,17 +303,33 @@
       id: String(x.id), code: x.code || '', wave: x.sourceCode || '', status: x.taskStatus, statusLabel: x.taskStatusLabel || x.taskStatus,
       orders: +x.orderNum || 0, skus: +x.itemClassNum || 0, carrier: x.wmsCarrierName || '', line: x.wmsLineName || '', cnc: cncOf(x), zone: x.warehouseAreaCodes || '', level: x.locationTypeLabel || '',
       picker: (x.assignee && x.assignee.username) || '', worker: (x.worker && x.worker.username) || '', single: x.category === 'SINGLE_LOCATION', start: x.startPickTime || x._startPickTime || '', end: x.endPickTime || x._endPickTime || '',
-      over: x.overtimeStrLabel === 'Yes', cur: RANK[cur] == null ? 'NORMAL' : cur,
+      over: /^(yes|是|s[ií])$/i.test(String(x.overtimeStrLabel || '').trim()), due: false, cur: RANK[cur] == null ? 'NORMAL' : cur,
       eligible: !x.agvType && (!x.pickTaskType || x.pickTaskType === 'NORMAL')     // WMS itself leaves AGV and urgent picking tasks out of Adjust priority
     };
   }
-  function fetchTasks(wh) {
+  /* "Due today" (2026-11-29): a picking task has no such field, but the WMS picking list and wave page share an "Outbound deadline"
+     filter (enum OutboundDeadlineEnum) with the options "Overdue" and "Overdue tomorrow". A task that is not overdue and comes back
+     under "Overdue tomorrow" has to be finished today. The option's code is not in the WMS page code, so the list is read once
+     per page load and the option is found by its name. A failed read is not kept, so it is tried again next time. */
+  var DL = null;
+  function deadlines() {
+    if (DL) return Promise.resolve(DL);
+    return api('POST', U.enums + 'OutboundDeadlineEnum', {}).then(function (list) {
+      list = (Array.isArray(list) ? list : []).filter(function (o) { return o && o.value != null; });
+      function find(re) { return list.filter(function (o) { return re.test(o.value + ' ' + (o.label || '')); })[0]; }
+      var due = find(/tomorrow|tmr|明天|明日|ma[ñn]ana/i) || find(/today|今天|今日|\bhoy\b/i);
+      DL = { due: due ? String(due.value) : '', label: due ? String(due.label || due.value) : '', all: list.map(function (o) { return String(o.label || o.value); }) };
+      return DL;
+    }, function (e) { if (S.authLost) throw e; return { due: '', label: '', all: [], failed: true }; });
+  }
+  /* dueVal: the code of the "Overdue tomorrow" option; when given, the two lists are read once more with that filter to mark the due-today tasks. */
+  function fetchTasks(wh, dueVal) {
     var day = nowIn(wh.tz).date;
     var base = { itemSizeType: 'LARGE', pageSize: PAGE_PICK, createStartTime: shiftDate(day, -7) + ' 00:00:00', createEndTime: day + ' 23:59:59', sourceCodeMode: 'exact', clearLocationFlag: null, operateSymbol: '>=' };
-    function all(status) {
+    function all(status, extra) {
       var out = [];
       function page(p) {
-        return apiRaw('POST', U.pickPage, merge(base, { currentPage: p, pickTaskStatus: status })).then(function (j) {
+        return apiRaw('POST', U.pickPage, merge(merge(base, { currentPage: p, pickTaskStatus: status }), extra)).then(function (j) {
           var rows = j.data || [];
           out = out.concat(rows);
           return (out.length < +j.totalCount && rows.length && p < 40) ? page(p + 1) : out;
@@ -311,18 +337,41 @@
       }
       return page(1);
     }
-    return Promise.all([all('OBTAINED'), all('CREATED')]).then(function (r) { return r[0].concat(r[1]).map(normTask); });
+    var reads = [all('OBTAINED'), all('CREATED')];
+    if (dueVal) reads.push(all('OBTAINED', { deadline: dueVal }), all('CREATED', { deadline: dueVal }));
+    return Promise.all(reads).then(function (r) {
+      var due = {}, tasks = r[0].concat(r[1]).map(normTask);
+      (r[2] || []).concat(r[3] || []).forEach(function (x) { due[String(x.id)] = 1; });
+      /* Every task came back under the filter: either WMS ignored it or everything really is due today. Both ways the mark
+         tells nothing, so the level is left empty (the other levels then order the tasks) and the view says so. */
+      var dueAll = !!dueVal && tasks.length >= 5 && tasks.every(function (x) { return due[x.id]; });
+      tasks.forEach(function (x) { x.due = !dueAll && !x.over && !!due[x.id]; });
+      return { tasks: tasks, dueAll: dueAll };
+    });
   }
   function density(x) { return x.orders / Math.max(1, x.skus); }
   function isHot(x) { return S.rules.hotLines.some(function (h) { return same(h, x.line); }); }
-  /* The rule (2026-11-28), highest first:
+  /* Two strategies (2026-11-29), chosen with the switch on the priority tab and kept in the rules.
+     "Overdue first" (the default), highest first:
+       1 overdue, any number of SKUs      -> Very Urgent
+       2 due today (overdue tomorrow)     -> Urgent
+       3 not due: single-SKU, or HOT line -> Normal
+       4 everything else                  -> Low
+     "Efficiency first" is the rule of 2026-11-28, highest first:
        1 overdue and single-SKU          -> Very Urgent
        2 the other single-SKU tasks      -> Urgent
        3 remaining overdue, and HOT line -> Normal   (or Low when rules.thirdFirst is off)
        4 everything else                 -> Low      (or Normal when rules.thirdFirst is off)
      Low Priority is the lowest level in WMS, below Normal. */
+  function stratOn() { return S.rules.strategy === 'efficiency' ? 'efficiency' : 'overdue'; }
   function suggest(x) {
     var hot = isHot(x), one = x.skus <= S.rules.singleSkuMax, why = [];
+    if (stratOn() === 'overdue') {
+      if (x.over) return { to: 'VERY_URGENT', why: [['over', t('overdue')]] };
+      if (x.due) return { to: 'URGENT', why: [['due', t('dueToday')]] };
+      if (one || hot) return { to: 'NORMAL', why: (hot ? [['hot', t('hot')]] : []).concat([one ? ['dense', t('whySingle', x.skus)] : ['thin', t('whyMulti', x.skus)]]) };
+      return { to: 'TRIVIAL', why: [['thin', t('whyRest', x.skus)]] };
+    }
     if (x.over) why.push(['over', t('overdue')]);
     if (hot) why.push(['hot', t('hot')]);
     if (one && x.over) return { to: 'VERY_URGENT', why: [['over', t('overdue')], ['dense', t('whySingle', x.skus)]] };
@@ -337,7 +386,7 @@
       var s = suggest(x);
       return { task: x, to: s.to, why: s.why, dir: RANK[s.to] > RANK[x.cur] ? 'up' : RANK[s.to] < RANK[x.cur] ? 'down' : '' };
     }).filter(function (c) { return c.dir; }).sort(function (a, b) {
-      return (b.task.over - a.task.over) || (a.task.skus - b.task.skus) || (b.task.orders - a.task.orders);
+      return (b.task.over - a.task.over) || (b.task.due - a.task.due) || (a.task.skus - b.task.skus) || (b.task.orders - a.task.orders);
     });
   }
   function isSel(c) { return !S.unsel[c.task.id] && (c.dir !== 'down' || S.rules.includeDown); }
@@ -355,7 +404,10 @@
   function loadPrio() {
     return loadWh().then(function (wh) {
       whSeen(wh);
-      return fetchTasks(wh).then(function (tasks) { S.prio = { at: Date.now(), tasks: tasks }; });
+      /* the due-today reads are only made for the strategy that uses them */
+      return (stratOn() === 'overdue' ? deadlines() : Promise.resolve(null)).then(function (dl) {
+        return fetchTasks(wh, dl && dl.due).then(function (r) { S.prio = { at: Date.now(), tasks: r.tasks, dl: dl, dueAll: r.dueAll }; });
+      });
     });
   }
   function whSeen(wh) {
@@ -389,8 +441,8 @@
   function loadWave() {
     return loadWh().then(function (wh) {
       whSeen(wh);
-      var day = nowIn(wh.tz).date, ths = S.rules.waveQty, groups = [], today = { n: 0, orders: 0, tasks: 0, more: false }, known = {};
-      return api('GET', U.carriers).then(function (list) {
+      var day = nowIn(wh.tz).date, ths = S.rules.waveQty, groups = [], today = { n: 0, orders: 0, tasks: 0, more: false }, known = {}, dl = null;
+      return deadlines().then(function (d) { dl = d; return api('GET', U.carriers); }).then(function (list) {
         list = list || [];
         return pool(list.map(function (c) { return function () { return api('GET', U.tree + encodeURIComponent(c.id)).then(function (tree) { c.tree = tree || []; }); }; }), POOL).then(function () { return list; });
       }).then(function (list) {
@@ -400,6 +452,7 @@
         groups.forEach(function (g) {
           count(g, {}, function (v) { g.cnt.all = v; });
           count(g, { outboundDeadline: 'OVERDUE' }, function (v) { g.cnt.over = v; });
+          if (dl.due) count(g, { outboundDeadline: dl.due }, function (v) { g.cnt.due = v; });
           ths.forEach(function (th) { count(g, { itemNum: th }, function (v) { g.cnt.q[th] = v; }); });
           if (ths.indexOf(2) < 0) count(g, { itemNum: 2 }, function (v) { g.cnt.ge2 = v; });
         });
@@ -413,14 +466,15 @@
         });
         return pool(tasks, POOL);
       }).then(function () {
-        /* Suggested waves: overdue first, then each Products QTY threshold, biggest first within each step. */
+        /* Suggested waves: overdue first, then due today, then each Products QTY threshold, biggest first within each step. */
         var sugs = [];
-        groups.forEach(function (g) { if (g.cnt.ge2 == null) g.cnt.ge2 = g.cnt.q[2] || 0; if (g.cnt.over > 0) sugs.push({ g: g, kind: 'over', extra: { outboundDeadline: 'OVERDUE' }, orders: g.cnt.over, step: 0 }); });
-        ths.forEach(function (th, i) { groups.forEach(function (g) { if (g.cnt.q[th] > 0) sugs.push({ g: g, kind: 'qty', th: th, extra: { itemNum: th }, orders: g.cnt.q[th], step: i + 1 }); }); });
+        groups.forEach(function (g) { if (g.cnt.ge2 == null) g.cnt.ge2 = g.cnt.q[2] || 0; if (g.cnt.over > 0) sugs.push({ g: g, kind: 'over', extra: { outboundDeadline: 'OVERDUE' }, orders: g.cnt.over, step: 0 });
+          if (g.cnt.due > 0) sugs.push({ g: g, kind: 'due', extra: { outboundDeadline: dl.due }, orders: g.cnt.due, step: 1 }); });
+        ths.forEach(function (th, i) { groups.forEach(function (g) { if (g.cnt.q[th] > 0) sugs.push({ g: g, kind: 'qty', th: th, extra: { itemNum: th }, orders: g.cnt.q[th], step: i + 2 }); }); });
         sugs.sort(function (a, b) { return (a.step - b.step) || (b.orders - a.orders); });
         return pool(sugs.map(function (s) {
           return function () { return apiRaw('POST', U.poolPage, merge({ currentPage: 1, pageSize: 1 }, condOf(s.g, s.extra))).then(function (j) { s.skus = +j.totalCount || 0; }); };
-        }), POOL).then(function () { S.wave = { at: Date.now(), groups: groups, sugs: sugs, today: today, known: known }; });
+        }), POOL).then(function () { S.wave = { at: Date.now(), groups: groups, sugs: sugs, today: today, known: known, dl: dl }; });
       });
     });
   }
@@ -679,7 +733,8 @@
   }
 
   /* ---------- wave: preview with the WMS summary, confirm, submit, wait for the result ---------- */
-  function sugLabel(s) { return s.kind === 'over' ? t('overdue') : t('qty', s.th); }
+  function sugLabel(s) { return s.kind === 'over' ? t('overdue') : s.kind === 'due' ? t('dueToday') : t('qty', s.th); }
+  function sugCls(s) { return s.kind === 'over' ? 'over' : s.kind === 'due' ? 'due' : 'dense'; }
   function askWave(i) {
     if (S.busy || S.loading || !S.wave) return;
     var key = S.wave.sugs[i] && (S.wave.sugs[i].g.key + '|' + S.wave.sugs[i].kind + '|' + (S.wave.sugs[i].th || ''));
@@ -794,17 +849,17 @@
     var pickers = {}, list = changes(), sel = list.filter(isSel), groups = groupsOf(list), trial = trialPrio();
     aw.forEach(function (x) { if (x.picker) pickers[x.picker] = 1; });
     var one = function (x) { return x.skus <= S.rules.singleSkuMax; };
-    var topLow = el.filter(function (x) { return one(x) && x.over && x.cur !== 'VERY_URGENT'; }).length, singleLow = el.filter(function (x) { return one(x) && !x.over && RANK[x.cur] < RANK.URGENT; }).length;
+    var ov = stratOn() === 'overdue';
+    var topLow = el.filter(function (x) { return (ov || one(x)) && x.over && x.cur !== 'VERY_URGENT'; }).length, singleLow = el.filter(function (x) { return (ov ? x.due : one(x) && !x.over) && RANK[x.cur] < RANK.URGENT; }).length;
     var last = S.log.filter(function (e) { return e.type === 'prio' || e.type === 'undo'; })[0];
     var h = '<div class="kpis">' +
       kpi(t('await'), fmt(aw.length) + ' ' + esc(t('tasks')), fmt(sum(aw)) + ' ' + esc(t('orders')) + ' · ' + Object.keys(pickers).length + ' ' + esc(t('pickers'))) +
       kpi(t('unassigned'), fmt(un.length) + ' ' + esc(t('tasks')), fmt(sum(un)) + ' ' + esc(t('orders'))) +
-      kpi(t('mustFirst'), fmt(topLow) + ' ' + esc(t('tasks')), esc(t('singleLow')) + ' ' + fmt(singleLow) + ' ' + esc(t('tasks')), topLow ? 'bad' : '') +
+      kpi(t(ov ? 'mustFirstO' : 'mustFirst'), fmt(topLow) + ' ' + esc(t('tasks')), esc(t(ov ? 'dueLow' : 'singleLow')) + ' ' + fmt(singleLow) + ' ' + esc(t('tasks')), topLow ? 'bad' : '') +
       kpi(t('toChange'), fmt(list.length) + ' ' + esc(t('tasks')), esc(t('restOk')) + ' ' + fmt(el.length - list.length), 'act') + '</div>';
-    var third = S.rules.thirdFirst ? 'NORMAL' : 'TRIVIAL', fourth = S.rules.thirdFirst ? 'TRIVIAL' : 'NORMAL';
-    if (PHONE) return h + prioPhone(el, list, sel, groups, trial, third, fourth);
-    h += '<div class="card"><div class="rule"><b>' + esc(t('curRule')) + '</b><i>' + chip('VERY_URGENT') + ' ' + esc(t('rule1', S.rules.singleSkuMax)) + '</i><i>' + chip('URGENT') + ' ' + esc(t('rule2', S.rules.singleSkuMax)) + '</i><i>' +
-      chip(third) + ' ' + esc(t('rule3')) + ' ' + esc(S.rules.hotLines.join(' / ')) + '</i><i>' + chip(fourth) + ' ' + esc(t('rule4')) + '</i><button class="btn" data-act="rules">' + esc(t('editRule')) + '</button></div>' +
+    if (PHONE) return h + prioPhone(el, list, sel, groups, trial);
+    h += '<div class="card"><div class="rule"><b>' + esc(t('strat')) + '</b>' + stratSwitch() + ruleLines().map(function (r) { return '<i>' + chip(r[0]) + ' ' + esc(r[1]) + '</i>'; }).join('') +
+      '<button class="btn" data-act="rules">' + esc(t('editRule')) + '</button></div>' + dueNote() +
       (VIEW_ONLY ? '<div class="bar"><span class="vo">' + esc(t('vo')) + '</span><span class="muted">' + esc(t('voNote')) + '</span></div></div>' : (trial && sel.length ? '<div class="trial">' + esc(t('trialPrio')) + '</div>' : '') +
       '<div class="bar"><button class="btn pri big" data-act="prio-ask"' + (sel.length && !S.busy && !S.loading ? '' : ' disabled') + '>' + esc(trial ? t('runTrial') : t('run', sel.length)) + '</button>' +
       '<button class="btn big" data-act="undo"' + dis() + '>' + esc(t('undo')) + '</button><span class="muted">' + esc(t('lastRun')) + colon() + (last ? logWhen(last) + ' · ' + logWhat(last) + ' · ' + logRes(last) : esc(t('none'))) + '</span></div></div>');
@@ -821,6 +876,27 @@
       (S.showRest ? '<div class="scroll"><table>' + prioHead(false) + rest.slice(0, 300).map(function (x) { return prioRow(x, null, false); }).join('') + '</table></div>' : '') + '</div>';
     return h;
   }
+  /* The four levels of the strategy in use, as [level, text], highest first. */
+  function ruleLines() {
+    var n = S.rules.singleSkuMax, hot = S.rules.hotLines.join(' / ');
+    if (stratOn() === 'overdue') return [['VERY_URGENT', t('ro1')], ['URGENT', t('ro2')], ['NORMAL', t('ro3', n) + ' ' + hot], ['TRIVIAL', t('rule4')]];
+    var third = S.rules.thirdFirst ? 'NORMAL' : 'TRIVIAL', fourth = S.rules.thirdFirst ? 'TRIVIAL' : 'NORMAL';
+    return [['VERY_URGENT', t('rule1', n)], ['URGENT', t('rule2', n)], [third, t('rule3') + ' ' + hot], [fourth, t('rule4')]];
+  }
+  function stratSwitch() {
+    return '<span class="sw">' + [['overdue', 'stOver'], ['efficiency', 'stEff']].map(function (o) {
+      return '<button data-act="strat" data-id="' + o[0] + '"' + (stratOn() === o[0] ? ' class="on"' : '') + '>' + esc(t(o[1])) + '</button>';
+    }).join('') + '</span>';
+  }
+  /* Under the rule bar: which WMS option "due today" was taken from, or why that level is empty. */
+  function dueNote() {
+    var p = S.prio, dl = p && p.dl;
+    if (stratOn() !== 'overdue' || !dl) return '';
+    function warn(m) { return '<div class="rnote bad">' + esc(m) + '</div>'; }
+    if (dl.failed) return warn(t('dueFail'));
+    if (!dl.due) return warn(t('dueNone') + ' ' + (dl.all.join(', ') || '—'));
+    return p.dueAll ? warn(t('dueAll')) : '<div class="rnote">' + esc(t('dueVia')) + ' "' + esc(dl.label) + '"</div>';
+  }
   /* Phone layout of the priority tab: one block per task instead of a wide table. The apply button is in the fixed footer (prioFoot). */
   function prioItem(x, c, off) {
     var body = '<div class="m"><div class="l1"><span class="code">' + esc(x.code) + '</span><span class="grow"></span><span class="cnt">' + x.orders + ' ' + esc(t('orders')) + ' · ' + x.skus + ' SKU</span></div>' +
@@ -829,9 +905,10 @@
     return c ? '<label class="it' + (off ? ' off' : '') + '"><input type="checkbox" data-bind="row" data-id="' + esc(x.id) + '"' + (isSel(c) ? ' checked' : '') + (off ? ' disabled' : '') + '>' + body + '</label>' : '<div class="it">' + body + '</div>';
   }
   function moreBtn(key, n) { return n > MORE ? '<div class="more" data-act="more" data-id="' + key + '">' + esc(S.more[key] ? t('showLess') : t('showMore', n - MORE)) + '</div>' : ''; }
-  function prioPhone(el, list, sel, groups, trial, third, fourth) {
+  function prioPhone(el, list, sel, groups, trial) {
     var h = '<div class="card"><div class="rule" data-act="rule-fold"><span class="tw">' + (S.ruleOpen ? '▾' : '▸') + '</span><b>' + esc(t('curRule')) + '</b><span>' + (S.ruleOpen ? '' : esc(t('ruleTap'))) + '</span><span class="grow"></span><button class="btn sm" data-act="rules">' + esc(t('editRule')) + '</button></div>' +
-      (S.ruleOpen ? '<div class="rlist"><div>' + chip('VERY_URGENT') + ' ' + esc(t('rule1', S.rules.singleSkuMax)) + '</div><div>' + chip('URGENT') + ' ' + esc(t('rule2', S.rules.singleSkuMax)) + '</div><div>' + chip(third) + ' ' + esc(t('rule3')) + ' ' + esc(S.rules.hotLines.join(' / ')) + '</div><div>' + chip(fourth) + ' ' + esc(t('rule4')) + '</div></div>' : '') + '</div>';
+      '<div class="swrow">' + stratSwitch() + '</div>' +
+      (S.ruleOpen ? '<div class="rlist">' + ruleLines().map(function (r) { return '<div>' + chip(r[0]) + ' ' + esc(r[1]) + '</div>'; }).join('') + '</div>' : '') + dueNote() + '</div>';
     if (trial && sel.length && !VIEW_ONLY) h += '<div class="msg warnbox">' + esc(t('trialPrio')) + '</div>';
     if (!groups.length) h += '<div class="empty">' + esc(t('nothing')) + '</div>';
     groups.forEach(function (g) {
@@ -863,10 +940,10 @@
   }
 
   function waveView() {
-    var w = S.wave, gs = w.groups.filter(function (g) { return g.cnt.all > 0; }), ths = S.rules.waveQty, minTh = ths[ths.length - 1];
+    var w = S.wave, gs = w.groups.filter(function (g) { return g.cnt.all > 0; }), ths = S.rules.waveQty, minTh = ths[ths.length - 1], hasDue = !!(w.dl && w.dl.due);
     function tot(f) { return gs.reduce(function (a, g) { return a + f(g); }, 0); }
     var h = '<div class="kpis">' + kpi(t('poolAll'), fmt(tot(function (g) { return g.cnt.all; })) + ' ' + esc(t('orders')), esc(t('poolSame'))) +
-      kpi(t('poolOver'), fmt(tot(function (g) { return g.cnt.over; })) + ' ' + esc(t('orders')), esc(t('mustToday')), tot(function (g) { return g.cnt.over; }) ? 'bad' : '') +
+      kpi(t('poolOver'), fmt(tot(function (g) { return g.cnt.over; })) + ' ' + esc(t('orders')), hasDue ? esc(t('dueToday')) + ' ' + fmt(tot(function (g) { return g.cnt.due || 0; })) + ' ' + esc(t('orders')) : esc(t('mustToday')), tot(function (g) { return g.cnt.over; }) ? 'bad' : '') +
       kpi(t('wavedToday'), fmt(w.today.n) + (w.today.more ? '+' : '') + ' ' + esc(t('waves')), fmt(w.today.orders) + ' ' + esc(t('orders')) + ' · ' + fmt(w.today.tasks) + ' ' + esc(t('pickTasks'))) +
       kpi(t('sugWaves'), fmt(w.sugs.length) + ' ' + esc(t('waves')), esc(t('sugOrder')), 'act') + '</div>';
     if (!gs.length) return h + '<div class="empty">' + esc(t('noPool')) + '</div>';
@@ -879,32 +956,33 @@
       h += '<div class="card"><div class="ch"><b>' + esc(t('poolTitle')) + '</b></div>' + gs.map(function (g) {
         return '<div class="row"><div class="rh"><span class="nm">' + dot(g.color) + esc(g.label) + '</span><span class="grow"></span><span class="big">' + fmt(g.cnt.all) + '</span></div><div class="chips">' +
           (g.cnt.over ? '<span class="bad"><b>' + esc(t('overdue')) + ' ' + fmt(g.cnt.over) + '</b></span>' : '') +
+          (g.cnt.due ? '<span class="duec"><b>' + esc(t('dueToday')) + ' ' + fmt(g.cnt.due) + '</b></span>' : '') +
           bands.map(function (b) { var v = b.get(g); return v > 0 ? '<span>' + esc(t('perSku')) + ' ' + esc(b.label) + ' <b>' + fmt(v) + '</b></span>' : ''; }).join('') + '</div></div>';
       }).join('') + '</div>';
       h += '<div class="card"><div class="ch"><b>' + esc(t('sugTitle')) + '</b><span class="cnt">' + esc(t('sugOrder')) + '</span></div>' +
         (w.sugs.length ? w.sugs.map(function (sg, i) {
-          return '<div class="row"><div class="rh"><span class="no">' + (i + 1) + '</span><span class="nm">' + dot(sg.g.color) + esc(sg.g.label) + '</span><span class="grow"></span><span class="why ' + (sg.kind === 'over' ? 'over' : 'dense') + '">' + esc(sugLabel(sg)) + '</span></div>' +
+          return '<div class="row"><div class="rh"><span class="no">' + (i + 1) + '</span><span class="nm">' + dot(sg.g.color) + esc(sg.g.label) + '</span><span class="grow"></span><span class="why ' + sugCls(sg) + '">' + esc(sugLabel(sg)) + '</span></div>' +
             '<div class="mut"><b>' + fmt(sg.orders) + ' ' + esc(t('orders')) + '</b> / ' + fmt(sg.skus) + ' ' + esc(t('skus')) + (sg.skus ? ' · ' + esc(t('avg')) + ' ' + (sg.orders / sg.skus).toFixed(1) : '') + '</div></div>';
         }).join('') : '<div class="empty small">' + esc(t('noSug')) + '</div>') + '<div class="note">' + esc(t('waveDesk')) + '</div></div>';
       return h;
     }
-    var maxOver = Math.max.apply(null, gs.map(function (g) { return g.cnt.over; }).concat([1])), maxBand = 1;
+    var maxOver = Math.max.apply(null, gs.map(function (g) { return g.cnt.over; }).concat([1])), maxDue = Math.max.apply(null, gs.map(function (g) { return g.cnt.due || 0; }).concat([1])), maxBand = 1;
     gs.forEach(function (g) { bands.forEach(function (b) { if (b.hot) maxBand = Math.max(maxBand, b.get(g)); }); });
     function heat(v, max, rgb) { var a = v > 0 ? 0.08 + v / max * 0.5 : 0; return '<td class="num"' + (a ? ' style="background:rgba(' + rgb + ',' + a.toFixed(2) + ')"' : '') + '>' + (v > 0 ? fmt(v) : '<span class="dim">·</span>') + '</td>'; }
-    h += '<div class="card"><div class="ch"><b>' + esc(t('poolTitle')) + '</b><span class="cnt">' + esc(t('poolSub')) + '</span></div><div class="scroll"><table><tr><th>' + esc(t('line')) + '</th><th class="num">' + esc(t('cPool')) + '</th><th class="num">' + esc(t('overdue')) + '</th>' +
+    h += '<div class="card"><div class="ch"><b>' + esc(t('poolTitle')) + '</b><span class="cnt">' + esc(t('poolSub')) + '</span></div><div class="scroll"><table><tr><th>' + esc(t('line')) + '</th><th class="num">' + esc(t('cPool')) + '</th><th class="num">' + esc(t('overdue')) + '</th>' + (hasDue ? '<th class="num">' + esc(t('dueToday')) + '</th>' : '') +
       bands.map(function (b) { return '<th class="num">' + esc(t('perSku')) + ' ' + esc(b.label) + '</th>'; }).join('') + '</tr>' +
       gs.map(function (g) {
-        return '<tr><td class="b">' + dot(g.color) + esc(g.label) + '</td><td class="num b">' + fmt(g.cnt.all) + '</td>' + heat(g.cnt.over, maxOver, '217,45,32') +
+        return '<tr><td class="b">' + dot(g.color) + esc(g.label) + '</td><td class="num b">' + fmt(g.cnt.all) + '</td>' + heat(g.cnt.over, maxOver, '217,45,32') + (hasDue ? heat(g.cnt.due || 0, maxDue, '247,144,9') : '') +
           bands.map(function (b) { var v = b.get(g); return b.hot ? heat(v, maxBand, '47,107,255') : '<td class="num dim">' + (v > 0 ? fmt(v) : '·') + '</td>'; }).join('') + '</tr>';
       }).join('') + '</table></div></div>';
     h += '<div class="card"><div class="ch"><b>' + esc(t('sugTitle')) + '</b><span class="cnt">' + esc(t('sugSub')) + '</span><span class="grow"></span><button class="btn" data-act="rules">' + esc(t('editRule')) + '</button></div>';
     if (!w.sugs.length) h += '<div class="empty small">' + esc(t('noSug')) + '</div>';
     w.sugs.forEach(function (s, i) {
-      h += '<div class="wave"><div class="no">' + (i + 1) + '</div><div class="b">' + dot(s.g.color) + esc(s.g.label) + '</div><div><span class="why ' + (s.kind === 'over' ? 'over' : 'dense') + '">' + esc(sugLabel(s)) + '</span></div>' +
+      h += '<div class="wave"><div class="no">' + (i + 1) + '</div><div class="b">' + dot(s.g.color) + esc(s.g.label) + '</div><div><span class="why ' + sugCls(s) + '">' + esc(sugLabel(s)) + '</span></div>' +
         '<div><span class="big">' + fmt(s.orders) + ' ' + esc(t('orders')) + '</span> <span class="muted">/ ' + fmt(s.skus) + ' ' + esc(t('skus')) + (s.skus ? ' · ' + esc(t('avg')) + ' ' + (s.orders / s.skus).toFixed(1) : '') + '</span></div>' +
         (VIEW_ONLY ? '' : '<button class="btn pri" data-act="wave-ask" data-id="' + i + '"' + dis() + '>' + esc(t('preview')) + '</button>') + '</div>';
     });
-    return h + '<div class="note">' + esc(t('sugNote', minTh)) + '</div></div>';
+    return h + '<div class="note">' + esc(t('sugNote', minTh)) + (hasDue || !w.dl ? '' : ' ' + esc(w.dl.failed ? t('dueFail') : t('dueNone') + ' ' + (w.dl.all.join(', ') || '—'))) + '</div></div>';
   }
 
   /* Per picker: tasks taken today split by carrier, done, in progress, still to pick, location visits. */
@@ -1238,7 +1316,7 @@
     var r = S.rules;
     function row(label, name, val) { return '<label class="fld"><span>' + esc(label) + '</span><input type="text" data-rule="' + name + '" value="' + esc(val) + '"></label>'; }
     return '<h3>' + esc(t('rules')) + '</h3>' + row(t('sHot'), 'hotLines', r.hotLines.join(', ')) + row(t('sSingle'), 'singleSkuMax', r.singleSkuMax) +
-      '<label class="ck fldck"><input type="checkbox" data-rule="thirdFirst"' + (r.thirdFirst ? ' checked' : '') + '> ' + esc(t('sThird')) + '</label>' +
+      '<label class="ck fldck"><input type="checkbox" data-rule="thirdFirst"' + (r.thirdFirst ? ' checked' : '') + '> ' + esc(t('effOnly') + t('sThird')) + '</label>' +
       row(t('sQty'), 'waveQty', r.waveQty.join(', ')) + row(t('sSplit'), 'split', r.split.join(', ')) +
       '<div class="ft"><button class="btn" data-act="rules-reset">' + esc(t('reset')) + '</button><span class="grow"></span><button class="btn" data-act="dlg-close">' + esc(t('cancel')) + '</button><button class="btn pri" data-act="rules-save">' + esc(t('save')) + '</button></div>';
   }
@@ -1247,7 +1325,7 @@
     function val(n) { return el(n) ? el(n).value : ''; }
     function list(n) { return val(n).split(/[,，]/).map(function (s) { return s.trim(); }).filter(Boolean); }
     var old = S.rules.waveQty.join(',') + '|' + S.rules.split.join(',');
-    S.rules = cleanRules({ hotLines: list('hotLines'), singleSkuMax: val('singleSkuMax'), thirdFirst: !!(el('thirdFirst') && el('thirdFirst').checked), includeDown: S.rules.includeDown, waveQty: list('waveQty'), split: list('split') });
+    S.rules = cleanRules({ strategy: S.rules.strategy, hotLines: list('hotLines'), singleSkuMax: val('singleSkuMax'), thirdFirst: !!(el('thirdFirst') && el('thirdFirst').checked), includeDown: S.rules.includeDown, waveQty: list('waveQty'), split: list('split') });
     savePrefs(); closeDlg(); S.unsel = {};
     /* wave thresholds and the C/NC split change what has to be counted, so the pool is read again next time */
     if (old !== S.rules.waveQty.join(',') + '|' + S.rules.split.join(',')) { S.wave = null; if (S.tab === 'wave') { refresh(); return; } }
@@ -1340,6 +1418,12 @@
     else if (act === 'rest') { S.showRest = !S.showRest; render(); }
     else if (act === 'more') { S.more[id] = !S.more[id]; render(); }
     else if (act === 'rule-fold') { S.ruleOpen = !S.ruleOpen; render(); }
+    else if (act === 'strat') {
+      if (S.busy || S.loading || id === stratOn()) return;
+      S.rules.strategy = id === 'efficiency' ? 'efficiency' : 'overdue'; savePrefs(); S.unsel = {}; S.notice = '';
+      /* "Overdue first" needs the due-today marks; they are missing when the data was read under the other strategy */
+      if (stratOn() === 'overdue' && S.prio && !S.prio.dl) refresh(); else render();
+    }
     else if (act === 'rules') { if (!S.busy) openDlg(rulesDlg()); }
     else if (act === 'rules-save') saveRules();
     else if (act === 'rules-reset') { S.rules = cleanRules(merge(DEFAULT_RULES, { includeDown: S.rules.includeDown })); openDlg(rulesDlg()); }
@@ -1943,6 +2027,9 @@
       '.card{background:#fff;border:1px solid #e3e7ee;border-radius:10px;margin-bottom:14px;min-width:0}',
       '.ch{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:12px 16px}.ch b{font-size:15px}.ch .cnt{font-size:13px;color:#667085}.grp{cursor:pointer;user-select:none}.tw{display:inline-block;width:16px;color:#667085}',
       '.rule{padding:10px 16px;display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;font-size:12px;color:#475467}.rule i{font-style:normal}',
+      '.sw{display:inline-flex;border:1px solid #d0d5dd;border-radius:8px;overflow:hidden}.sw button{border:0;background:#fff;padding:5px 12px;font:inherit;font-size:12px;color:#475467;cursor:pointer;white-space:nowrap}.sw button+button{border-left:1px solid #d0d5dd}.sw button.on{background:#2f6bff;color:#fff;font-weight:600}',
+      '.rnote{padding:0 16px 10px;font-size:12px;color:#667085}.rnote.bad{color:#b42318;font-weight:600}.why.due{background:#fffaeb;color:#b54708}.duec{color:#b54708}',
+      '.ph .swrow{padding:0 12px 10px}.ph .sw{display:flex}.ph .sw button{flex:1;padding:9px 10px;font-size:14px}.ph .rnote{padding:0 12px 10px;font-size:12px}',
       '.trial{margin:0 16px 10px;padding:8px 12px;border-radius:8px;background:#fffaeb;border:1px solid #fedf89;color:#93370d;font-size:12px}',
       '.bar{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:12px 16px;border-top:1px solid #f0f2f5}',
       'label.ck{display:inline-flex;align-items:center;gap:6px;cursor:pointer}',
