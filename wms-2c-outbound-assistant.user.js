@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lecangs WMS 2C Outbound Assistant
 // @namespace    lecangs.wms.outbound-assistant
-// @version      1.5.0
+// @version      1.5.1
 // @description  View-only: Large Parcel 2C dashboard (stages, completion, hourly work), suggested picking-task priorities and waves, load per picker and per carrier. It only reads; it never changes WMS.
 // @homepageURL  https://github.com/conanlee007/warehouse-userscripts
 // @updateURL    https://raw.githubusercontent.com/conanlee007/warehouse-userscripts/main/wms-2c-outbound-assistant.user.js
@@ -93,7 +93,7 @@
       tooSoon: '{n} 秒前刚读过，{m} 秒后可以再读（多人同时使用时减轻 WMS 负担）。现在显示的是上次读到的数据。', autoEvery: '这个页签显示时每 {n} 分钟自动刷新', slowNote: 'WMS 响应慢，已自动放慢',
       strat: '策略', stOver: '超时优先', stEff: '效率优先', ro1: '已超时', ro2: '今天到期（明天超时）', ro3: '没到期的：SKU 不超过 {n} 个，或线路是', dueToday: '今天到期', whyRest: '没到期，不是 HOT，{n} 个 SKU',
       mustFirstO: '已超时、还不是最急', dueLow: '今天到期还没到 Urgent', dueVia: '"今天到期"取自 WMS 出库截止筛选的选项', effOnly: '（只用于"效率优先"策略）',
-      dueNone: 'WMS 的出库截止选项里没找到"明天超时"，所以"今天到期"这一档是空的。WMS 给出的选项：', dueFail: '读不到 WMS 的出库截止选项，所以"今天到期"这一档是空的。',
+      dueNone: 'WMS 的出库截止选项里没找到"明天超时"，所以"今天到期"这一档是空的。WMS 给出的选项：', dueFail: '读不到 WMS 的出库截止选项，所以"今天到期"这一档是空的。', dueRead: '按"今天到期"筛选时 WMS 报错，所以这一档是空的，其他照常。WMS 的提示：',
       dueAll: '所有拣货单都被 WMS 算成今天到期（也可能是筛选没有生效），这个标记分不出先后，所以"今天到期"这一档留空。可以在 WMS 拣货单列表用"出库截止"筛选核对。',
       fabTip: '点击打开；按住拖动可以挪位置', vo: '只读版', voNote: '只读版：只显示数据，不调优先级，也不汇波。',
       tabBoard: '2C 看板', titleS: '2C 出库助手', sortBy: '排序', hiLo: '从多到少', loHi: '从少到多', taken: '张已领', showMore: '再显示 {n} 张', showLess: '收起', ruleTap: '四档规则，点开看', waveDesk: '手机上只显示建议；汇波请在电脑上做。', allS: '全选', auto: '自动刷新', off: '关闭', pickingNow: '正在拣货', tabPrio: '拣货优先级', tabWave: '汇波', tabLog: '操作记录', loading: '读取中', notRead: '还没有读取，点"刷新"。',
@@ -136,7 +136,7 @@
       tooSoon: 'Read {n} s ago; it can be read again in {m} s (this keeps the load on WMS low when many people use it). Showing the data from the last read.', autoEvery: 'auto-refresh every {n} min while this tab is showing', slowNote: 'WMS is answering slowly: slowed down',
       strat: 'Strategy', stOver: 'Overdue first', stEff: 'Efficiency first', ro1: 'overdue', ro2: 'due today (overdue tomorrow)', ro3: 'not due: at most {n} SKU, or line', dueToday: 'Due today', whyRest: 'not due, not HOT, {n} SKUs',
       mustFirstO: 'Overdue, not yet top', dueLow: 'Due today not yet Urgent', dueVia: '"Due today" = the WMS Outbound deadline option', effOnly: '(Efficiency first only) ',
-      dueNone: 'No "Overdue tomorrow" option was found in the WMS Outbound deadline filter, so the "due today" level is empty. Options WMS gave:', dueFail: 'The WMS Outbound deadline options could not be read, so the "due today" level is empty.',
+      dueNone: 'No "Overdue tomorrow" option was found in the WMS Outbound deadline filter, so the "due today" level is empty. Options WMS gave:', dueFail: 'The WMS Outbound deadline options could not be read, so the "due today" level is empty.', dueRead: 'WMS rejected the "due today" filter, so that level is empty; everything else works as usual. WMS said:',
       dueAll: 'WMS returned every picking task as due today (or did not apply the filter), so the mark tells nothing and the "due today" level is left empty. You can check with the Outbound deadline filter of the WMS picking list.',
       fabTip: 'Click to open; drag to move it', vo: 'View only', voNote: 'View-only version: it shows data and does not change priorities or make waves.',
       tabBoard: '2C Dashboard', titleS: '2C Outbound', sortBy: 'Sort by', hiLo: 'High → low', loHi: 'Low → high', taken: 'taken', showMore: 'Show {n} more', showLess: 'Show fewer', ruleTap: '4 levels · tap to see', waveDesk: 'On the phone waves are shown only. Make them on the computer.', allS: 'All', auto: 'Auto-refresh', off: 'Off', pickingNow: 'picking now', tabPrio: 'Pick priority', tabWave: 'Waves', tabLog: 'Log', loading: 'Reading', notRead: 'Nothing read yet. Press Refresh.',
@@ -337,16 +337,20 @@
       }
       return page(1);
     }
+    /* The due-today reads are extra: if WMS rejects them the tasks are still shown, only the due marks are missing. */
+    var dueErr = '';
+    function soft(pr) { return pr.catch(function (e) { if (S.authLost) throw e; dueErr = dueErr || String((e && e.message) || e); return []; }); }
     var reads = [all('OBTAINED'), all('CREATED')];
-    if (dueVal) reads.push(all('OBTAINED', { deadline: dueVal }), all('CREATED', { deadline: dueVal }));
+    if (dueVal) reads.push(soft(all('OBTAINED', { deadline: dueVal })), soft(all('CREATED', { deadline: dueVal })));
     return Promise.all(reads).then(function (r) {
+      if (dueErr) r[2] = r[3] = [];
       var due = {}, tasks = r[0].concat(r[1]).map(normTask);
       (r[2] || []).concat(r[3] || []).forEach(function (x) { due[String(x.id)] = 1; });
       /* Every task came back under the filter: either WMS ignored it or everything really is due today. Both ways the mark
          tells nothing, so the level is left empty (the other levels then order the tasks) and the view says so. */
       var dueAll = !!dueVal && tasks.length >= 5 && tasks.every(function (x) { return due[x.id]; });
       tasks.forEach(function (x) { x.due = !dueAll && !x.over && !!due[x.id]; });
-      return { tasks: tasks, dueAll: dueAll };
+      return { tasks: tasks, dueAll: dueAll, dueErr: dueErr };
     });
   }
   function density(x) { return x.orders / Math.max(1, x.skus); }
@@ -406,7 +410,7 @@
       whSeen(wh);
       /* the due-today reads are only made for the strategy that uses them */
       return (stratOn() === 'overdue' ? deadlines() : Promise.resolve(null)).then(function (dl) {
-        return fetchTasks(wh, dl && dl.due).then(function (r) { S.prio = { at: Date.now(), tasks: r.tasks, dl: dl, dueAll: r.dueAll }; });
+        return fetchTasks(wh, dl && dl.due).then(function (r) { S.prio = { at: Date.now(), tasks: r.tasks, dl: dl, dueAll: r.dueAll, dueErr: r.dueErr }; });
       });
     });
   }
@@ -441,18 +445,19 @@
   function loadWave() {
     return loadWh().then(function (wh) {
       whSeen(wh);
-      var day = nowIn(wh.tz).date, ths = S.rules.waveQty, groups = [], today = { n: 0, orders: 0, tasks: 0, more: false }, known = {}, dl = null;
+      var day = nowIn(wh.tz).date, ths = S.rules.waveQty, groups = [], today = { n: 0, orders: 0, tasks: 0, more: false }, known = {}, dl = null, dueErr = '';
       return deadlines().then(function (d) { dl = d; return api('GET', U.carriers); }).then(function (list) {
         list = list || [];
         return pool(list.map(function (c) { return function () { return api('GET', U.tree + encodeURIComponent(c.id)).then(function (tree) { c.tree = tree || []; }); }; }), POOL).then(function () { return list; });
       }).then(function (list) {
         groups = buildGroups(list);
         var tasks = [];
-        function count(g, extra, set) { tasks.push(function () { return api('POST', U.count, merge({ currentPage: 1, pageSize: 200 }, condOf(g, extra))).then(function (v) { set(+v || 0); }); }); }
+        function soft(e) { if (S.authLost) throw e; dueErr = dueErr || String((e && e.message) || e); }   // a due-today read that WMS rejects: leave that step out, keep the rest
+        function count(g, extra, set, opt) { tasks.push(function () { var pr = api('POST', U.count, merge({ currentPage: 1, pageSize: 200 }, condOf(g, extra))).then(function (v) { set(+v || 0); }); return opt ? pr.catch(soft) : pr; }); }
         groups.forEach(function (g) {
           count(g, {}, function (v) { g.cnt.all = v; });
           count(g, { outboundDeadline: 'OVERDUE' }, function (v) { g.cnt.over = v; });
-          if (dl.due) count(g, { outboundDeadline: dl.due }, function (v) { g.cnt.due = v; });
+          if (dl.due) count(g, { outboundDeadline: dl.due }, function (v) { g.cnt.due = v; }, true);
           ths.forEach(function (th) { count(g, { itemNum: th }, function (v) { g.cnt.q[th] = v; }); });
           if (ths.indexOf(2) < 0) count(g, { itemNum: 2 }, function (v) { g.cnt.ge2 = v; });
         });
@@ -469,12 +474,18 @@
         /* Suggested waves: overdue first, then due today, then each Products QTY threshold, biggest first within each step. */
         var sugs = [];
         groups.forEach(function (g) { if (g.cnt.ge2 == null) g.cnt.ge2 = g.cnt.q[2] || 0; if (g.cnt.over > 0) sugs.push({ g: g, kind: 'over', extra: { outboundDeadline: 'OVERDUE' }, orders: g.cnt.over, step: 0 });
-          if (g.cnt.due > 0) sugs.push({ g: g, kind: 'due', extra: { outboundDeadline: dl.due }, orders: g.cnt.due, step: 1 }); });
+          if (g.cnt.due > 0 && !dueErr) sugs.push({ g: g, kind: 'due', extra: { outboundDeadline: dl.due }, orders: g.cnt.due, step: 1 }); });
         ths.forEach(function (th, i) { groups.forEach(function (g) { if (g.cnt.q[th] > 0) sugs.push({ g: g, kind: 'qty', th: th, extra: { itemNum: th }, orders: g.cnt.q[th], step: i + 2 }); }); });
         sugs.sort(function (a, b) { return (a.step - b.step) || (b.orders - a.orders); });
         return pool(sugs.map(function (s) {
-          return function () { return apiRaw('POST', U.poolPage, merge({ currentPage: 1, pageSize: 1 }, condOf(s.g, s.extra))).then(function (j) { s.skus = +j.totalCount || 0; }); };
-        }), POOL).then(function () { S.wave = { at: Date.now(), groups: groups, sugs: sugs, today: today, known: known, dl: dl }; });
+          return function () {
+            var pr = apiRaw('POST', U.poolPage, merge({ currentPage: 1, pageSize: 1 }, condOf(s.g, s.extra))).then(function (j) { s.skus = +j.totalCount || 0; });
+            return s.kind === 'due' ? pr.catch(function (e) { if (S.authLost) throw e; dueErr = dueErr || String((e && e.message) || e); }) : pr;
+          };
+        }), POOL).then(function () {
+          if (dueErr) sugs = sugs.filter(function (s) { return s.kind !== 'due'; });
+          S.wave = { at: Date.now(), groups: groups, sugs: sugs, today: today, known: known, dl: dl, dueErr: dueErr };
+        });
       });
     });
   }
@@ -895,6 +906,7 @@
     function warn(m) { return '<div class="rnote bad">' + esc(m) + '</div>'; }
     if (dl.failed) return warn(t('dueFail'));
     if (!dl.due) return warn(t('dueNone') + ' ' + (dl.all.join(', ') || '—'));
+    if (p.dueErr) return warn(t('dueRead') + ' ' + p.dueErr);
     return p.dueAll ? warn(t('dueAll')) : '<div class="rnote">' + esc(t('dueVia')) + ' "' + esc(dl.label) + '"</div>';
   }
   /* Phone layout of the priority tab: one block per task instead of a wide table. The apply button is in the fixed footer (prioFoot). */
@@ -940,7 +952,8 @@
   }
 
   function waveView() {
-    var w = S.wave, gs = w.groups.filter(function (g) { return g.cnt.all > 0; }), ths = S.rules.waveQty, minTh = ths[ths.length - 1], hasDue = !!(w.dl && w.dl.due);
+    var w = S.wave, gs = w.groups.filter(function (g) { return g.cnt.all > 0; }), ths = S.rules.waveQty, minTh = ths[ths.length - 1], hasDue = !!(w.dl && w.dl.due) && !w.dueErr,
+      dueWhy = hasDue || !w.dl ? '' : w.dueErr ? t('dueRead') + ' ' + w.dueErr : w.dl.failed ? t('dueFail') : t('dueNone') + ' ' + (w.dl.all.join(', ') || '—');
     function tot(f) { return gs.reduce(function (a, g) { return a + f(g); }, 0); }
     var h = '<div class="kpis">' + kpi(t('poolAll'), fmt(tot(function (g) { return g.cnt.all; })) + ' ' + esc(t('orders')), esc(t('poolSame'))) +
       kpi(t('poolOver'), fmt(tot(function (g) { return g.cnt.over; })) + ' ' + esc(t('orders')), hasDue ? esc(t('dueToday')) + ' ' + fmt(tot(function (g) { return g.cnt.due || 0; })) + ' ' + esc(t('orders')) : esc(t('mustToday')), tot(function (g) { return g.cnt.over; }) ? 'bad' : '') +
@@ -963,7 +976,7 @@
         (w.sugs.length ? w.sugs.map(function (sg, i) {
           return '<div class="row"><div class="rh"><span class="no">' + (i + 1) + '</span><span class="nm">' + dot(sg.g.color) + esc(sg.g.label) + '</span><span class="grow"></span><span class="why ' + sugCls(sg) + '">' + esc(sugLabel(sg)) + '</span></div>' +
             '<div class="mut"><b>' + fmt(sg.orders) + ' ' + esc(t('orders')) + '</b> / ' + fmt(sg.skus) + ' ' + esc(t('skus')) + (sg.skus ? ' · ' + esc(t('avg')) + ' ' + (sg.orders / sg.skus).toFixed(1) : '') + '</div></div>';
-        }).join('') : '<div class="empty small">' + esc(t('noSug')) + '</div>') + '<div class="note">' + esc(t('waveDesk')) + '</div></div>';
+        }).join('') : '<div class="empty small">' + esc(t('noSug')) + '</div>') + (dueWhy ? '<div class="rnote bad">' + esc(dueWhy) + '</div>' : '') + '<div class="note">' + esc(t('waveDesk')) + '</div></div>';
       return h;
     }
     var maxOver = Math.max.apply(null, gs.map(function (g) { return g.cnt.over; }).concat([1])), maxDue = Math.max.apply(null, gs.map(function (g) { return g.cnt.due || 0; }).concat([1])), maxBand = 1;
@@ -982,7 +995,7 @@
         '<div><span class="big">' + fmt(s.orders) + ' ' + esc(t('orders')) + '</span> <span class="muted">/ ' + fmt(s.skus) + ' ' + esc(t('skus')) + (s.skus ? ' · ' + esc(t('avg')) + ' ' + (s.orders / s.skus).toFixed(1) : '') + '</span></div>' +
         (VIEW_ONLY ? '' : '<button class="btn pri" data-act="wave-ask" data-id="' + i + '"' + dis() + '>' + esc(t('preview')) + '</button>') + '</div>';
     });
-    return h + '<div class="note">' + esc(t('sugNote', minTh)) + (hasDue || !w.dl ? '' : ' ' + esc(w.dl.failed ? t('dueFail') : t('dueNone') + ' ' + (w.dl.all.join(', ') || '—'))) + '</div></div>';
+    return h + '<div class="note">' + esc(t('sugNote', minTh)) + (dueWhy ? ' ' + esc(dueWhy) : '') + '</div></div>';
   }
 
   /* Per picker: tasks taken today split by carrier, done, in progress, still to pick, location visits. */
