@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lecangs WMS 2C Outbound Assistant
 // @namespace    lecangs.wms.outbound-assistant
-// @version      1.5.1
+// @version      1.5.2
 // @description  View-only: Large Parcel 2C dashboard (stages, completion, hourly work), suggested picking-task priorities and waves, load per picker and per carrier. It only reads; it never changes WMS.
 // @homepageURL  https://github.com/conanlee007/warehouse-userscripts
 // @updateURL    https://raw.githubusercontent.com/conanlee007/warehouse-userscripts/main/wms-2c-outbound-assistant.user.js
@@ -895,7 +895,7 @@
     return [['VERY_URGENT', t('rule1', n)], ['URGENT', t('rule2', n)], [third, t('rule3') + ' ' + hot], [fourth, t('rule4')]];
   }
   function stratSwitch() {
-    return '<span class="sw">' + [['overdue', 'stOver'], ['efficiency', 'stEff']].map(function (o) {
+    return '<span class="sw">' + [['efficiency', 'stEff'], ['overdue', 'stOver']].map(function (o) {
       return '<button data-act="strat" data-id="' + o[0] + '"' + (stratOn() === o[0] ? ' class="on"' : '') + '>' + esc(t(o[1])) + '</button>';
     }).join('') + '</span>';
   }
