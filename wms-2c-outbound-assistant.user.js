@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lecangs WMS 2C Outbound Assistant
 // @namespace    lecangs.wms.outbound-assistant
-// @version      1.5.2
+// @version      1.6.0
 // @description  View-only: Large Parcel 2C dashboard (stages, completion, hourly work), suggested picking-task priorities and waves, load per picker and per carrier. It only reads; it never changes WMS.
 // @homepageURL  https://github.com/conanlee007/warehouse-userscripts
 // @updateURL    https://raw.githubusercontent.com/conanlee007/warehouse-userscripts/main/wms-2c-outbound-assistant.user.js
@@ -81,7 +81,7 @@
   var LNAME = { VERY_URGENT: 'Very Urgent', URGENT: 'Urgent', NORMAL: 'Normal', TRIVIAL: 'Low' };
   var LCLS = { VERY_URGENT: 'vu', URGENT: 'u', NORMAL: 'n', TRIVIAL: 'l' };
 
-  var DEFAULT_RULES = { strategy: 'overdue', hotLines: ['HOT(Priority)'], singleSkuMax: 1, thirdFirst: true, includeDown: true, waveQty: [10, 5], split: ['FedEx / Local hub'] };
+  var DEFAULT_RULES = { strategy: 'overdue', focus: '', hotLines: ['HOT(Priority)'], singleSkuMax: 1, thirdFirst: true, includeDown: true, waveQty: [10, 5], split: ['FedEx / Local hub'] };
 
   var TEXT = {
     zh: {
@@ -91,6 +91,8 @@
       packNote: '开始时间 = 他今天第一张打包单的开始时间。今天已完成 = 今天创建并完成的打包单。C / NC 取 WMS 打包单上的值，没有就不显示。SKU 数取自对应的拣货单，"·" 表示还不知道。',
       justDone: '刚完成', justDoneTip: '两次读取之间完成的；准确的结束时间在下一次完整读取后出现（最多 5 分钟）',
       tooSoon: '{n} 秒前刚读过，{m} 秒后可以再读（多人同时使用时减轻 WMS 负担）。现在显示的是上次读到的数据。', autoEvery: '这个页签显示时每 {n} 分钟自动刷新', slowNote: 'WMS 响应慢，已自动放慢',
+      focus: '快递侧重', fcNone: '不侧重', fcFirst: '先做 {n}', holdBar: '{h} 已暂停：{h} 的拣货单全部建议降到 Low，也不建议给 {h} 汇波。场地腾出来以后，切回"不侧重"再执行一次。', rfRest: '其他', rfHold: '{h} 全部（暂停）',
+      whyHold: '{n} 暂停', whyGo: '正常做', gHold: '暂停 {h}，降到', holdLow: '{n} 还没降到 Low', sugHold: '{n} 暂停，不建议汇波', onHold: '暂停', askFocus: '快递侧重已打开：先做 {f}，{h} 的拣货单全部降到 Low。',
       strat: '策略', stOver: '超时优先', stEff: '效率优先', ro1: '已超时', ro2: '今天到期（明天超时）', ro3: '没到期的：SKU 不超过 {n} 个，或线路是', dueToday: '今天到期', whyRest: '没到期，不是 HOT，{n} 个 SKU',
       mustFirstO: '已超时、还不是最急', dueLow: '今天到期还没到 Urgent', dueVia: '"今天到期"取自 WMS 出库截止筛选的选项', effOnly: '（只用于"效率优先"策略）',
       dueNone: 'WMS 的出库截止选项里没找到"明天超时"，所以"今天到期"这一档是空的。WMS 给出的选项：', dueFail: '读不到 WMS 的出库截止选项，所以"今天到期"这一档是空的。', dueRead: '按"今天到期"筛选时 WMS 报错，所以这一档是空的，其他照常。WMS 的提示：',
@@ -134,6 +136,8 @@
       packNote: 'Start time = start of his first pack task today. Done today = pack tasks created and finished today. C / NC is what WMS has on the pack task; nothing is shown when it has none. SKUs come from the matching pick task; "·" = not known yet.',
       justDone: 'Just finished', justDoneTip: 'Finished between two reads; the exact end time shows after the next full read (5 min at most)',
       tooSoon: 'Read {n} s ago; it can be read again in {m} s (this keeps the load on WMS low when many people use it). Showing the data from the last read.', autoEvery: 'auto-refresh every {n} min while this tab is showing', slowNote: 'WMS is answering slowly: slowed down',
+      focus: 'Carrier focus', fcNone: 'No focus', fcFirst: '{n} first', holdBar: '{h} is on hold: every {h} pick task is suggested Low and no {h} wave is suggested. When the floor is clear, switch back to "No focus" and apply once more.', rfRest: 'everything else', rfHold: 'all {h} tasks (on hold)',
+      whyHold: '{n} on hold', whyGo: 'Not on hold', gHold: 'Hold {h}, lower to', holdLow: '{n} not yet Low', sugHold: '{n} on hold, no waves suggested', onHold: 'on hold', askFocus: 'Carrier focus is on: {f} first, every {h} pick task goes to Low.',
       strat: 'Strategy', stOver: 'Overdue first', stEff: 'Efficiency first', ro1: 'overdue', ro2: 'due today (overdue tomorrow)', ro3: 'not due: at most {n} SKU, or line', dueToday: 'Due today', whyRest: 'not due, not HOT, {n} SKUs',
       mustFirstO: 'Overdue, not yet top', dueLow: 'Due today not yet Urgent', dueVia: '"Due today" = the WMS Outbound deadline option', effOnly: '(Efficiency first only) ',
       dueNone: 'No "Overdue tomorrow" option was found in the WMS Outbound deadline filter, so the "due today" level is empty. Options WMS gave:', dueFail: 'The WMS Outbound deadline options could not be read, so the "due today" level is empty.', dueRead: 'WMS rejected the "due today" filter, so that level is empty; everything else works as usual. WMS said:',
@@ -179,7 +183,7 @@
     function list(v, d) { return Array.isArray(v) && v.length ? v.map(function (x) { return String(x).trim(); }).filter(Boolean) : d.slice(); }
     function num(v, d) { v = +v; return v > 0 ? v : d; }
     var qty = (Array.isArray(r.waveQty) ? r.waveQty : DEFAULT_RULES.waveQty).map(Number).filter(function (n) { return n >= 2; }).sort(function (a, b) { return b - a; });
-    return { strategy: r.strategy === 'efficiency' ? 'efficiency' : 'overdue', hotLines: list(r.hotLines, DEFAULT_RULES.hotLines), singleSkuMax: Math.round(num(r.singleSkuMax, DEFAULT_RULES.singleSkuMax)), thirdFirst: r.thirdFirst !== false,
+    return { strategy: r.strategy === 'efficiency' ? 'efficiency' : 'overdue', focus: r.focus === 'UPS' || r.focus === 'FedEx' ? r.focus : '', hotLines: list(r.hotLines, DEFAULT_RULES.hotLines), singleSkuMax: Math.round(num(r.singleSkuMax, DEFAULT_RULES.singleSkuMax)), thirdFirst: r.thirdFirst !== false,
       includeDown: r.includeDown !== false, waveQty: qty.length ? qty.filter(function (n, i) { return qty.indexOf(n) === i; }) : DEFAULT_RULES.waveQty.slice(), split: Array.isArray(r.split) ? list(r.split, []) : DEFAULT_RULES.split.slice() };
   }
   /* Phone: a narrow screen. WMS fixes its page width at 1200, so a phone shrinks everything to about a third.
@@ -368,7 +372,22 @@
        4 everything else                 -> Low      (or Normal when rules.thirdFirst is off)
      Low Priority is the lowest level in WMS, below Normal. */
   function stratOn() { return S.rules.strategy === 'efficiency' ? 'efficiency' : 'overdue'; }
+  /* Carrier focus (2026-11-30): "do UPS first" puts FedEx on hold and the other way round. Used when one carrier's floor is full.
+     The carrier on hold: every task -> Low. Everything else keeps the two top levels of the strategy; the rest of it is Normal.
+     Carriers that are neither FedEx nor UPS are never on hold. */
+  function famOf(name) { return /fedex/i.test(name) ? 'FedEx' : /usps/i.test(name) ? '' : /ups/i.test(name) ? 'UPS' : ''; }
+  function focusOn() { return S.rules.focus === 'UPS' || S.rules.focus === 'FedEx' ? S.rules.focus : ''; }
+  function heldFam() { var f = focusOn(); return f === 'UPS' ? 'FedEx' : f === 'FedEx' ? 'UPS' : ''; }
+  function isHeld(name) { var h = heldFam(); return !!h && famOf(name) === h; }
+  function tf(k) { return t(k).replace(/\{f\}/g, focusOn()).replace(/\{h\}/g, heldFam()); }
   function suggest(x) {
+    var held = heldFam();
+    if (!held) return baseSuggest(x);
+    if (famOf(x.carrier) === held) return { to: 'TRIVIAL', why: [['hold', t('whyHold', held)]], hold: true };
+    var s = baseSuggest(x);
+    return RANK[s.to] >= RANK.URGENT ? s : { to: 'NORMAL', why: [['go', famOf(x.carrier) === focusOn() ? t('fcFirst', focusOn()) : t('whyGo')]] };
+  }
+  function baseSuggest(x) {
     var hot = isHot(x), one = x.skus <= S.rules.singleSkuMax, why = [];
     if (stratOn() === 'overdue') {
       if (x.over) return { to: 'VERY_URGENT', why: [['over', t('overdue')]] };
@@ -388,19 +407,21 @@
     if (!S.prio) return [];
     return S.prio.tasks.filter(function (x) { return x.eligible; }).map(function (x) {
       var s = suggest(x);
-      return { task: x, to: s.to, why: s.why, dir: RANK[s.to] > RANK[x.cur] ? 'up' : RANK[s.to] < RANK[x.cur] ? 'down' : '' };
+      return { task: x, to: s.to, why: s.why, hold: !!s.hold, dir: RANK[s.to] > RANK[x.cur] ? 'up' : RANK[s.to] < RANK[x.cur] ? 'down' : '' };
     }).filter(function (c) { return c.dir; }).sort(function (a, b) {
       return (b.task.over - a.task.over) || (b.task.due - a.task.due) || (a.task.skus - b.task.skus) || (b.task.orders - a.task.orders);
     });
   }
-  function isSel(c) { return !S.unsel[c.task.id] && (c.dir !== 'down' || S.rules.includeDown); }
+  function isSel(c) { return !S.unsel[c.task.id] && (c.dir !== 'down' || c.hold || S.rules.includeDown); }
   function groupsOf(list) {
     var g = [];
     LEVELS.forEach(function (lv, i) {
       var rows = list.filter(function (c) { return c.dir === 'up' && c.to === lv; });
       if (rows.length) g.push({ key: 'up-' + lv, title: (i === 0 ? t('gUp') : t('gTo')) + ' ' + LNAME[lv], rows: rows });
     });
-    var down = list.filter(function (c) { return c.dir === 'down'; });
+    var hold = list.filter(function (c) { return c.dir === 'down' && c.hold; });
+    if (hold.length) g.push({ key: 'hold', title: tf('gHold') + ' ' + LNAME.TRIVIAL, rows: hold });
+    var down = list.filter(function (c) { return c.dir === 'down' && !c.hold; });
     if (down.length) g.push({ key: 'down', title: t('gDown'), rows: down, down: true });
     return g;
   }
@@ -685,7 +706,7 @@
       if (!items.length) return;
       if (trialPrio()) items = items.slice(0, 1);
       S.pending = { type: 'prio', items: items };
-      openDlg(prioDlg(t('dlgPrio'), items, trialPrio()));
+      openDlg(prioDlg(t('dlgPrio') + (heldFam() ? ' · ' + tf('askFocus') : ''), items, trialPrio()));
     }).then(null, fail);
   }
   function askUndo() {
@@ -748,6 +769,7 @@
   function sugCls(s) { return s.kind === 'over' ? 'over' : s.kind === 'due' ? 'due' : 'dense'; }
   function askWave(i) {
     if (S.busy || S.loading || !S.wave) return;
+    if (S.wave.sugs[i] && isHeld(S.wave.sugs[i].g.carrierName)) return;   // the carrier on hold gets no wave
     var key = S.wave.sugs[i] && (S.wave.sugs[i].g.key + '|' + S.wave.sugs[i].kind + '|' + (S.wave.sugs[i].th || ''));
     precheck('wave').then(function (ok) {
       if (!ok) return;
@@ -860,17 +882,19 @@
     var pickers = {}, list = changes(), sel = list.filter(isSel), groups = groupsOf(list), trial = trialPrio();
     aw.forEach(function (x) { if (x.picker) pickers[x.picker] = 1; });
     var one = function (x) { return x.skus <= S.rules.singleSkuMax; };
-    var ov = stratOn() === 'overdue';
-    var topLow = el.filter(function (x) { return (ov || one(x)) && x.over && x.cur !== 'VERY_URGENT'; }).length, singleLow = el.filter(function (x) { return (ov ? x.due : one(x) && !x.over) && RANK[x.cur] < RANK.URGENT; }).length;
+    var ov = stratOn() === 'overdue', held = heldFam(), free = el.filter(function (x) { return !isHeld(x.carrier); });
+    var topLow = free.filter(function (x) { return (ov || one(x)) && x.over && x.cur !== 'VERY_URGENT'; }).length, singleLow = free.filter(function (x) { return (ov ? x.due : one(x) && !x.over) && RANK[x.cur] < RANK.URGENT; }).length;
+    var heldHigh = held ? el.filter(function (x) { return isHeld(x.carrier) && x.cur !== 'TRIVIAL'; }).length : 0;
     var last = S.log.filter(function (e) { return e.type === 'prio' || e.type === 'undo'; })[0];
     var h = '<div class="kpis">' +
       kpi(t('await'), fmt(aw.length) + ' ' + esc(t('tasks')), fmt(sum(aw)) + ' ' + esc(t('orders')) + ' · ' + Object.keys(pickers).length + ' ' + esc(t('pickers'))) +
       kpi(t('unassigned'), fmt(un.length) + ' ' + esc(t('tasks')), fmt(sum(un)) + ' ' + esc(t('orders'))) +
-      kpi(t(ov ? 'mustFirstO' : 'mustFirst'), fmt(topLow) + ' ' + esc(t('tasks')), esc(t(ov ? 'dueLow' : 'singleLow')) + ' ' + fmt(singleLow) + ' ' + esc(t('tasks')), topLow ? 'bad' : '') +
+      kpi(t(ov ? 'mustFirstO' : 'mustFirst'), fmt(topLow) + ' ' + esc(t('tasks')), (held ? esc(t('holdLow', held)) + ' ' + fmt(heldHigh) : esc(t(ov ? 'dueLow' : 'singleLow')) + ' ' + fmt(singleLow)) + ' ' + esc(t('tasks')), topLow ? 'bad' : '') +
       kpi(t('toChange'), fmt(list.length) + ' ' + esc(t('tasks')), esc(t('restOk')) + ' ' + fmt(el.length - list.length), 'act') + '</div>';
     if (PHONE) return h + prioPhone(el, list, sel, groups, trial);
     h += '<div class="card"><div class="rule"><b>' + esc(t('strat')) + '</b>' + stratSwitch() + ruleLines().map(function (r) { return '<i>' + chip(r[0]) + ' ' + esc(r[1]) + '</i>'; }).join('') +
       '<button class="btn" data-act="rules">' + esc(t('editRule')) + '</button></div>' + dueNote() +
+      '<div class="rule fc"><b>' + esc(t('focus')) + '</b>' + focusSwitch() + '</div>' + holdBar() +
       (VIEW_ONLY ? '<div class="bar"><span class="vo">' + esc(t('vo')) + '</span><span class="muted">' + esc(t('voNote')) + '</span></div></div>' : (trial && sel.length ? '<div class="trial">' + esc(t('trialPrio')) + '</div>' : '') +
       '<div class="bar"><button class="btn pri big" data-act="prio-ask"' + (sel.length && !S.busy && !S.loading ? '' : ' disabled') + '>' + esc(trial ? t('runTrial') : t('run', sel.length)) + '</button>' +
       '<button class="btn big" data-act="undo"' + dis() + '>' + esc(t('undo')) + '</button><span class="muted">' + esc(t('lastRun')) + colon() + (last ? logWhen(last) + ' · ' + logWhat(last) + ' · ' + logRes(last) : esc(t('none'))) + '</span></div></div>');
@@ -889,6 +913,17 @@
   }
   /* The four levels of the strategy in use, as [level, text], highest first. */
   function ruleLines() {
+    var base = baseLines(), f = focusOn();
+    if (!f) return base;
+    return [[base[0][0], f + colon() + base[0][1]], [base[1][0], f + colon() + base[1][1]], ['NORMAL', f + colon() + t('rfRest')], ['TRIVIAL', tf('rfHold')]];
+  }
+  function focusSwitch() {
+    return '<span class="sw">' + [['none', t('fcNone')], ['UPS', t('fcFirst', 'UPS')], ['FedEx', t('fcFirst', 'FedEx')]].map(function (o) {
+      return '<button data-act="focus" data-id="' + o[0] + '"' + ((focusOn() || 'none') === o[0] ? ' class="on' + (o[0] === 'none' ? '' : ' warn') + '"' : '') + '>' + esc(o[1]) + '</button>';
+    }).join('') + '</span>';
+  }
+  function holdBar() { return heldFam() ? '<div class="hold">' + esc(tf('holdBar')) + '</div>' : ''; }
+  function baseLines() {
     var n = S.rules.singleSkuMax, hot = S.rules.hotLines.join(' / ');
     if (stratOn() === 'overdue') return [['VERY_URGENT', t('ro1')], ['URGENT', t('ro2')], ['NORMAL', t('ro3', n) + ' ' + hot], ['TRIVIAL', t('rule4')]];
     var third = S.rules.thirdFirst ? 'NORMAL' : 'TRIVIAL', fourth = S.rules.thirdFirst ? 'TRIVIAL' : 'NORMAL';
@@ -920,6 +955,7 @@
   function prioPhone(el, list, sel, groups, trial) {
     var h = '<div class="card"><div class="rule" data-act="rule-fold"><span class="tw">' + (S.ruleOpen ? '▾' : '▸') + '</span><b>' + esc(t('curRule')) + '</b><span>' + (S.ruleOpen ? '' : esc(t('ruleTap'))) + '</span><span class="grow"></span><button class="btn sm" data-act="rules">' + esc(t('editRule')) + '</button></div>' +
       '<div class="swrow">' + stratSwitch() + '</div>' +
+      '<div class="swrow"><div class="swl">' + esc(t('focus')) + '</div>' + focusSwitch() + '</div>' + holdBar() +
       (S.ruleOpen ? '<div class="rlist">' + ruleLines().map(function (r) { return '<div>' + chip(r[0]) + ' ' + esc(r[1]) + '</div>'; }).join('') + '</div>' : '') + dueNote() + '</div>';
     if (trial && sel.length && !VIEW_ONLY) h += '<div class="msg warnbox">' + esc(t('trialPrio')) + '</div>';
     if (!groups.length) h += '<div class="empty">' + esc(t('nothing')) + '</div>';
@@ -953,12 +989,13 @@
 
   function waveView() {
     var w = S.wave, gs = w.groups.filter(function (g) { return g.cnt.all > 0; }), ths = S.rules.waveQty, minTh = ths[ths.length - 1], hasDue = !!(w.dl && w.dl.due) && !w.dueErr,
+      held = heldFam(), sugN = w.sugs.filter(function (s) { return !isHeld(s.g.carrierName); }).length, fcCard = '<div class="card">' + (PHONE ? '<div class="swrow top"><div class="swl">' + esc(t('focus')) + '</div>' + focusSwitch() + '</div>' : '<div class="rule fc top"><b>' + esc(t('focus')) + '</b>' + focusSwitch() + '</div>') + holdBar() + '</div>',
       dueWhy = hasDue || !w.dl ? '' : w.dueErr ? t('dueRead') + ' ' + w.dueErr : w.dl.failed ? t('dueFail') : t('dueNone') + ' ' + (w.dl.all.join(', ') || '—');
     function tot(f) { return gs.reduce(function (a, g) { return a + f(g); }, 0); }
     var h = '<div class="kpis">' + kpi(t('poolAll'), fmt(tot(function (g) { return g.cnt.all; })) + ' ' + esc(t('orders')), esc(t('poolSame'))) +
       kpi(t('poolOver'), fmt(tot(function (g) { return g.cnt.over; })) + ' ' + esc(t('orders')), hasDue ? esc(t('dueToday')) + ' ' + fmt(tot(function (g) { return g.cnt.due || 0; })) + ' ' + esc(t('orders')) : esc(t('mustToday')), tot(function (g) { return g.cnt.over; }) ? 'bad' : '') +
       kpi(t('wavedToday'), fmt(w.today.n) + (w.today.more ? '+' : '') + ' ' + esc(t('waves')), fmt(w.today.orders) + ' ' + esc(t('orders')) + ' · ' + fmt(w.today.tasks) + ' ' + esc(t('pickTasks'))) +
-      kpi(t('sugWaves'), fmt(w.sugs.length) + ' ' + esc(t('waves')), esc(t('sugOrder')), 'act') + '</div>';
+      kpi(t('sugWaves'), fmt(sugN) + ' ' + esc(t('waves')), esc(held ? t('sugHold', held) : t('sugOrder')), 'act') + '</div>' + fcCard;
     if (!gs.length) return h + '<div class="empty">' + esc(t('noPool')) + '</div>';
     /* bands: >= th1, th2..th1-1, ..., 2..minTh-1, 1 */
     var bands = ths.map(function (th, i) { return { label: i === 0 ? '≥' + th : th + '–' + (ths[i - 1] - 1), get: function (g) { return (g.cnt.q[th] || 0) - (i === 0 ? 0 : (g.cnt.q[ths[i - 1]] || 0)); }, hot: true }; });
@@ -967,13 +1004,14 @@
     /* Phone: the pool and the suggestions as blocks; no wave button (waves are made on the computer). */
     if (PHONE) {
       h += '<div class="card"><div class="ch"><b>' + esc(t('poolTitle')) + '</b></div>' + gs.map(function (g) {
-        return '<div class="row"><div class="rh"><span class="nm">' + dot(g.color) + esc(g.label) + '</span><span class="grow"></span><span class="big">' + fmt(g.cnt.all) + '</span></div><div class="chips">' +
+        return '<div class="row' + (isHeld(g.carrierName) ? ' held' : '') + '"><div class="rh"><span class="nm">' + dot(g.color) + esc(g.label) + '</span>' + (isHeld(g.carrierName) ? '<span class="why hold">' + esc(t('onHold')) + '</span>' : '') + '<span class="grow"></span><span class="big">' + fmt(g.cnt.all) + '</span></div><div class="chips">' +
           (g.cnt.over ? '<span class="bad"><b>' + esc(t('overdue')) + ' ' + fmt(g.cnt.over) + '</b></span>' : '') +
           (g.cnt.due ? '<span class="duec"><b>' + esc(t('dueToday')) + ' ' + fmt(g.cnt.due) + '</b></span>' : '') +
           bands.map(function (b) { var v = b.get(g); return v > 0 ? '<span>' + esc(t('perSku')) + ' ' + esc(b.label) + ' <b>' + fmt(v) + '</b></span>' : ''; }).join('') + '</div></div>';
       }).join('') + '</div>';
-      h += '<div class="card"><div class="ch"><b>' + esc(t('sugTitle')) + '</b><span class="cnt">' + esc(t('sugOrder')) + '</span></div>' +
-        (w.sugs.length ? w.sugs.map(function (sg, i) {
+      var shownP = w.sugs.filter(function (sg) { return !isHeld(sg.g.carrierName); });
+      h += '<div class="card"><div class="ch"><b>' + esc(t('sugTitle')) + '</b><span class="cnt">' + esc(held ? t('sugHold', held) : t('sugOrder')) + '</span></div>' +
+        (shownP.length ? shownP.map(function (sg, i) {
           return '<div class="row"><div class="rh"><span class="no">' + (i + 1) + '</span><span class="nm">' + dot(sg.g.color) + esc(sg.g.label) + '</span><span class="grow"></span><span class="why ' + sugCls(sg) + '">' + esc(sugLabel(sg)) + '</span></div>' +
             '<div class="mut"><b>' + fmt(sg.orders) + ' ' + esc(t('orders')) + '</b> / ' + fmt(sg.skus) + ' ' + esc(t('skus')) + (sg.skus ? ' · ' + esc(t('avg')) + ' ' + (sg.orders / sg.skus).toFixed(1) : '') + '</div></div>';
         }).join('') : '<div class="empty small">' + esc(t('noSug')) + '</div>') + (dueWhy ? '<div class="rnote bad">' + esc(dueWhy) + '</div>' : '') + '<div class="note">' + esc(t('waveDesk')) + '</div></div>';
@@ -985,13 +1023,15 @@
     h += '<div class="card"><div class="ch"><b>' + esc(t('poolTitle')) + '</b><span class="cnt">' + esc(t('poolSub')) + '</span></div><div class="scroll"><table><tr><th>' + esc(t('line')) + '</th><th class="num">' + esc(t('cPool')) + '</th><th class="num">' + esc(t('overdue')) + '</th>' + (hasDue ? '<th class="num">' + esc(t('dueToday')) + '</th>' : '') +
       bands.map(function (b) { return '<th class="num">' + esc(t('perSku')) + ' ' + esc(b.label) + '</th>'; }).join('') + '</tr>' +
       gs.map(function (g) {
-        return '<tr><td class="b">' + dot(g.color) + esc(g.label) + '</td><td class="num b">' + fmt(g.cnt.all) + '</td>' + heat(g.cnt.over, maxOver, '217,45,32') + (hasDue ? heat(g.cnt.due || 0, maxDue, '247,144,9') : '') +
+        return '<tr' + (isHeld(g.carrierName) ? ' class="held"' : '') + '><td class="b">' + dot(g.color) + esc(g.label) + (isHeld(g.carrierName) ? ' <span class="why hold">' + esc(t('onHold')) + '</span>' : '') + '</td><td class="num b">' + fmt(g.cnt.all) + '</td>' + heat(g.cnt.over, maxOver, '217,45,32') + (hasDue ? heat(g.cnt.due || 0, maxDue, '247,144,9') : '') +
           bands.map(function (b) { var v = b.get(g); return b.hot ? heat(v, maxBand, '47,107,255') : '<td class="num dim">' + (v > 0 ? fmt(v) : '·') + '</td>'; }).join('') + '</tr>';
       }).join('') + '</table></div></div>';
     h += '<div class="card"><div class="ch"><b>' + esc(t('sugTitle')) + '</b><span class="cnt">' + esc(t('sugSub')) + '</span><span class="grow"></span><button class="btn" data-act="rules">' + esc(t('editRule')) + '</button></div>';
-    if (!w.sugs.length) h += '<div class="empty small">' + esc(t('noSug')) + '</div>';
+    if (!sugN) h += '<div class="empty small">' + esc(t('noSug')) + '</div>';
+    var shown = 0;
     w.sugs.forEach(function (s, i) {
-      h += '<div class="wave"><div class="no">' + (i + 1) + '</div><div class="b">' + dot(s.g.color) + esc(s.g.label) + '</div><div><span class="why ' + sugCls(s) + '">' + esc(sugLabel(s)) + '</span></div>' +
+      if (isHeld(s.g.carrierName)) return;
+      h += '<div class="wave"><div class="no">' + (++shown) + '</div><div class="b">' + dot(s.g.color) + esc(s.g.label) + '</div><div><span class="why ' + sugCls(s) + '">' + esc(sugLabel(s)) + '</span></div>' +
         '<div><span class="big">' + fmt(s.orders) + ' ' + esc(t('orders')) + '</span> <span class="muted">/ ' + fmt(s.skus) + ' ' + esc(t('skus')) + (s.skus ? ' · ' + esc(t('avg')) + ' ' + (s.orders / s.skus).toFixed(1) : '') + '</span></div>' +
         (VIEW_ONLY ? '' : '<button class="btn pri" data-act="wave-ask" data-id="' + i + '"' + dis() + '>' + esc(t('preview')) + '</button>') + '</div>';
     });
@@ -1338,7 +1378,7 @@
     function val(n) { return el(n) ? el(n).value : ''; }
     function list(n) { return val(n).split(/[,，]/).map(function (s) { return s.trim(); }).filter(Boolean); }
     var old = S.rules.waveQty.join(',') + '|' + S.rules.split.join(',');
-    S.rules = cleanRules({ strategy: S.rules.strategy, hotLines: list('hotLines'), singleSkuMax: val('singleSkuMax'), thirdFirst: !!(el('thirdFirst') && el('thirdFirst').checked), includeDown: S.rules.includeDown, waveQty: list('waveQty'), split: list('split') });
+    S.rules = cleanRules({ strategy: S.rules.strategy, focus: S.rules.focus, hotLines: list('hotLines'), singleSkuMax: val('singleSkuMax'), thirdFirst: !!(el('thirdFirst') && el('thirdFirst').checked), includeDown: S.rules.includeDown, waveQty: list('waveQty'), split: list('split') });
     savePrefs(); closeDlg(); S.unsel = {};
     /* wave thresholds and the C/NC split change what has to be counted, so the pool is read again next time */
     if (old !== S.rules.waveQty.join(',') + '|' + S.rules.split.join(',')) { S.wave = null; if (S.tab === 'wave') { refresh(); return; } }
@@ -1431,6 +1471,11 @@
     else if (act === 'rest') { S.showRest = !S.showRest; render(); }
     else if (act === 'more') { S.more[id] = !S.more[id]; render(); }
     else if (act === 'rule-fold') { S.ruleOpen = !S.ruleOpen; render(); }
+    else if (act === 'focus') {
+      var fc = id === 'UPS' || id === 'FedEx' ? id : '';
+      if (S.busy || S.loading || fc === focusOn()) return;
+      S.rules.focus = fc; savePrefs(); S.unsel = {}; S.notice = ''; render();
+    }
     else if (act === 'strat') {
       if (S.busy || S.loading || id === stratOn()) return;
       S.rules.strategy = id === 'efficiency' ? 'efficiency' : 'overdue'; savePrefs(); S.unsel = {}; S.notice = '';
@@ -1439,7 +1484,7 @@
     }
     else if (act === 'rules') { if (!S.busy) openDlg(rulesDlg()); }
     else if (act === 'rules-save') saveRules();
-    else if (act === 'rules-reset') { S.rules = cleanRules(merge(DEFAULT_RULES, { includeDown: S.rules.includeDown })); openDlg(rulesDlg()); }
+    else if (act === 'rules-reset') { S.rules = cleanRules(merge(DEFAULT_RULES, { includeDown: S.rules.includeDown, focus: S.rules.focus })); openDlg(rulesDlg()); }
     else if (act === 'dlg-close') { S.pending = null; closeDlg(); }
     else if (VIEW_ONLY && /^(prio-ask|prio-go|undo|wave-ask|wave-go)$/.test(act)) return;
     else if (act === 'prio-ask') askPrio();
@@ -2041,6 +2086,8 @@
       '.ch{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:12px 16px}.ch b{font-size:15px}.ch .cnt{font-size:13px;color:#667085}.grp{cursor:pointer;user-select:none}.tw{display:inline-block;width:16px;color:#667085}',
       '.rule{padding:10px 16px;display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;font-size:12px;color:#475467}.rule i{font-style:normal}',
       '.sw{display:inline-flex;border:1px solid #d0d5dd;border-radius:8px;overflow:hidden}.sw button{border:0;background:#fff;padding:5px 12px;font:inherit;font-size:12px;color:#475467;cursor:pointer;white-space:nowrap}.sw button+button{border-left:1px solid #d0d5dd}.sw button.on{background:#2f6bff;color:#fff;font-weight:600}',
+      '.rule.fc{padding-top:0}.rule.fc.top{padding-top:10px}.ph .swrow.top{padding-top:10px}.sw button.on.warn{background:#b54708}.hold{margin:0 16px 10px;padding:8px 12px;border-radius:8px;background:#fffaeb;border:1px solid #fedf89;color:#93370d;font-size:12px;font-weight:600}.why.hold{background:#fffaeb;color:#93370d}.why.go{background:#ecfdf3;color:#067647}tr.held td{color:#98a2b3}tr.held td .why{color:#93370d}',
+      '.ph .swl{font-size:12px;color:#667085;padding:0 0 4px}.ph .hold{margin:0 12px 10px;font-size:13px}.ph .row.held .chips,.ph .row.held .big{opacity:.5}',
       '.rnote{padding:0 16px 10px;font-size:12px;color:#667085}.rnote.bad{color:#b42318;font-weight:600}.why.due{background:#fffaeb;color:#b54708}.duec{color:#b54708}',
       '.ph .swrow{padding:0 12px 10px}.ph .sw{display:flex}.ph .sw button{flex:1;padding:9px 10px;font-size:14px}.ph .rnote{padding:0 12px 10px;font-size:12px}',
       '.trial{margin:0 16px 10px;padding:8px 12px;border-radius:8px;background:#fffaeb;border:1px solid #fedf89;color:#93370d;font-size:12px}',
