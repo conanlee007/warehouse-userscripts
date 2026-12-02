@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lecangs WMS 2C Outbound Assistant
 // @namespace    lecangs.wms.outbound-assistant
-// @version      1.7.0
+// @version      1.8.0
 // @description  View-only: Large Parcel 2C dashboard (stages, completion, hourly work), suggested picking-task priorities and waves, load per picker and per carrier. It only reads; it never changes WMS.
 // @homepageURL  https://github.com/conanlee007/warehouse-userscripts
 // @updateURL    https://raw.githubusercontent.com/conanlee007/warehouse-userscripts/main/wms-2c-outbound-assistant.user.js
@@ -87,7 +87,7 @@
     zh: {
       fab: '出库助手', title: '2C 出库助手', refresh: '刷新', close: '关闭', rules: '规则设置', readAt: '读取于', whTime: '仓库当地时间', onDemand: '只在打开和点刷新时读取',
       totalP: '合计', byCarrierP: '按快递分（打包单）', tabPacker: '打包员', packersToday: '今天打包的人', packingNow: '正在打包', stillPack: '还要打包', eachPacker: '每个打包员', packerSub: '点列头排序，再点一次反过来 · 点一行看他的打包单',
-      cPacker: '打包员', cPacking: '正在打包', cPackTask: '打包单', noPacker: '未开始（还没有打包人）', firstTipP: '今天第一张打包单的开始时间',
+      cPacker: '打包员', cPacking: '正在打包', cPackTask: '打包单', noPacker: '未开始（还没有打包人）', idlePg: '打包中', lastTipP: '他今天最后一张完成的打包单的结束时间', idleTipP: '距离他最后一张打包单结束过去了多久；有单正在打包时不算', idleNoteP: '空闲 = 距离他最后一张打包单结束过去了多久，只在他名下没有正在打包的单时计算，休息和吃饭也算在内。', firstTipP: '今天第一张打包单的开始时间',
       packNote: '开始时间 = 他今天第一张打包单的开始时间。今天已完成 = 今天创建并完成的打包单。C / NC 取 WMS 打包单上的值，没有就不显示。SKU 数取自对应的拣货单，"·" 表示还不知道。',
       justDone: '刚完成', justDoneTip: '两次读取之间完成的；准确的结束时间在下一次完整读取后出现（最多 5 分钟）',
       tooSoon: '{n} 秒前刚读过，{m} 秒后可以再读（多人同时使用时减轻 WMS 负担）。现在显示的是上次读到的数据。', autoEvery: '这个页签显示时每 {n} 分钟自动刷新', slowNote: 'WMS 响应慢，已自动放慢',
@@ -132,7 +132,7 @@
     en: {
       fab: 'Outbound', title: '2C Outbound Assistant', refresh: 'Refresh', close: 'Close', rules: 'Rules', readAt: 'Read at', whTime: 'warehouse time', onDemand: 'read only when opened or refreshed',
       totalP: 'Total', byCarrierP: 'By carrier (tasks)', tabPacker: 'Packers', packersToday: 'Packers today', packingNow: 'packing now', stillPack: 'Still to pack', eachPacker: 'Each packer', packerSub: 'click a column header to sort, click again to reverse · click a row for his pack tasks',
-      cPacker: 'Packer', cPacking: 'Packing', cPackTask: 'Pack task', noPacker: 'Not started (no packer yet)', firstTipP: 'Start time of his first pack task today',
+      cPacker: 'Packer', cPacking: 'Packing', cPackTask: 'Pack task', noPacker: 'Not started (no packer yet)', idlePg: 'Packing', lastTipP: 'End time of the pack task he finished last today', idleTipP: 'Time since his last pack task ended; not counted while one of his tasks is in packing', idleNoteP: 'Idle = time since his last pack task ended, counted only while none of his tasks is in packing; breaks and lunch are included.', firstTipP: 'Start time of his first pack task today',
       packNote: 'Start time = start of his first pack task today. Done today = pack tasks created and finished today. C / NC is what WMS has on the pack task; nothing is shown when it has none. SKUs come from the matching pick task; "·" = not known yet.',
       justDone: 'Just finished', justDoneTip: 'Finished between two reads; the exact end time shows after the next full read (5 min at most)',
       tooSoon: 'Read {n} s ago; it can be read again in {m} s (this keeps the load on WMS low when many people use it). Showing the data from the last read.', autoEvery: 'auto-refresh every {n} min while this tab is showing', slowNote: 'WMS is answering slowly: slowed down',
@@ -1209,7 +1209,7 @@
   /* ---------- packer tab ----------
      Same shape as the picker tab, kept plain (2026-11-29): packing / still to pack / done today / by carrier per packer;
      opened: his pack tasks with carrier / line (+ C / NC), status, start, end, time used, orders, SKUs. */
-  var PG_SORTS = [['doneOrders', 'cDone', 'cOrders'], ['done', 'cDone', 'cPackTask'], ['packingOrders', 'cPacking', 'cOrders'], ['leftOrders', 'stillPack', 'cOrders'], ['first', 'cFirst'], ['name', 'cPacker']];
+  var PG_SORTS = [['doneOrders', 'cDone', 'cOrders'], ['done', 'cDone', 'cPackTask'], ['packingOrders', 'cPacking', 'cOrders'], ['leftOrders', 'stillPack', 'cOrders'], ['first', 'cFirst'], ['idle', 'cIdle'], ['last', 'cLast'], ['name', 'cPacker']];
   function packerView() {
     var tasks = S.packs.tasks, day = nowIn(S.wh ? S.wh.tz : 'America/New_York').date, by = {}, pick = {};
     var un = { name: '', split: [0, 0, 0], left: 0, leftOrders: 0, packing: 0, packingOrders: 0, done: 0, doneOrders: 0 };
@@ -1218,14 +1218,21 @@
       if (!x.skus && pick[x.src]) x.skus = pick[x.src].skus;
       var k = carrierKind(x.carrier);
       if (x.kind === 'un') { un.split[k]++; un.left++; un.leftOrders += x.orders; return; }
-      var name = x.who || '?', p = by[name] || (by[name] = { name: name, split: [0, 0, 0], done: 0, doneOrders: 0, packing: 0, packingOrders: 0, left: 0, leftOrders: 0, open: [], fin: [], first: null });
+      var name = x.who || '?', p = by[name] || (by[name] = { name: name, split: [0, 0, 0], done: 0, doneOrders: 0, packing: 0, packingOrders: 0, left: 0, leftOrders: 0, open: [], fin: [], first: null, last: null, lastGuess: false, idle: -2 });
       p.split[k]++;
       var s0 = tm(x.start); if (s0 && s0.d === day && (!p.first || s0.key < p.first.key)) p.first = s0;
-      if (x.kind === 'dn') { p.done++; p.doneOrders += x.orders; p.fin.push(x); }
+      if (x.kind === 'dn') {
+        p.done++; p.doneOrders += x.orders; p.fin.push(x);
+        var e0 = x.guess ? tm(x.goneAt) : tm(x.end);
+        if (e0 && (!p.last || e0.key > p.last.key)) { p.last = e0; p.lastGuess = !!x.guess; }
+      }
       else { if (x.kind === 'pk') { p.packing++; p.packingOrders += x.orders; } else { p.left++; p.leftOrders += x.orders; } p.open.push(x); }
     });
+    var nowW = tm(Date.now());
+    Object.keys(by).forEach(function (k) { var p = by[k]; p.idle = p.packing ? -1 : p.last ? Math.max(0, Math.round((nowW.ms - p.last.ms) / 60000)) : -2; });
     var GET = {
       name: function (p) { return p.name.toLowerCase(); }, first: function (p) { return p.first ? p.first.key : '9999'; },
+      last: function (p) { return p.last ? p.last.key : ''; }, idle: function (p) { return p.idle; },
       fedex: function (p) { return p.split[0]; }, ups: function (p) { return p.split[1]; }, other: function (p) { return p.split[2]; },
       done: function (p) { return p.done; }, doneOrders: function (p) { return p.doneOrders; }, packing: function (p) { return p.packing; }, packingOrders: function (p) { return p.packingOrders; },
       left: function (p) { return p.left; }, leftOrders: function (p) { return p.leftOrders; }
@@ -1263,21 +1270,29 @@
         '</td><td class="num">' + x.orders + '</td><td class="num">' + (x.skus || dim) + '</td></tr>';
     }
     var h = hk + '<div class="card"><div class="ch"><b>' + esc(t('eachPacker')) + '</b><span class="cnt">' + esc(t('packerSub')) + '</span><span class="grow"></span><span class="muted">' + dot('#6d28d9') + 'FedEx　' + dot('#9a6324') + 'UPS　' + dot('#98a2b3') + esc(t('other')) + '</span></div>' +
-      '<div class="scroll"><table><tr>' + sth('name', t('cPacker'), '', ' rowspan="2"') + sth('first', t('cFirst'), 'num', ' rowspan="2"') + gh('cPacking') + gh('stillPack') + gh('cDone') + gh('byCarrierP') + '</tr>' +
+      '<div class="scroll"><table><tr>' + sth('name', t('cPacker'), '', ' rowspan="2"') + sth('first', t('cFirst'), 'num', ' rowspan="2"') + sth('last', t('cLast'), 'num', ' rowspan="2"') + sth('idle', t('cIdle'), 'num', ' rowspan="2"') + gh('cPacking') + gh('stillPack') + gh('cDone') + gh('byCarrierP') + '</tr>' +
       '<tr>' + sth('packing', t('cPackTask'), 'num gl') + sth('packingOrders', t('cOrders'), 'num') + sth('left', t('cPackTask'), 'num gl') + sth('leftOrders', t('cOrders'), 'num') + sth('done', t('cPackTask'), 'num gl') + sth('doneOrders', t('cOrders'), 'num') +
       '<th class="gl">' + ssp('fedex', 'FedEx') + ' / ' + ssp('ups', 'UPS') + ' / ' + ssp('other', t('other')) + '</th><th></th></tr>';
+    /* The task(s) a packer is packing now, shown under his row without opening it (same as the picker tab, 2026-12-02). */
+    function nowLine(x) {
+      return '<div class="nl"><span class="nk">' + esc(t('cPacking')) + '</span><span class="code">' + esc(x.code) + '</span><span class="ln">' + dot(carrierColor(x.carrier)) + esc(x.carrier + ' / ' + x.line) + cncChip(x) + '</span>' +
+        '<span class="tm">' + esc(t('cStart')) + ' ' + (esc(tmText(x.start, day)) || '—') + '</span><span class="tm sofar" title="' + esc(t('soFarTip')) + '">' + esc(usedText(x)) + '</span>' +
+        '<span class="mu">' + x.orders + ' ' + esc(t('orders')) + (x.skus ? ' · ' + x.skus + ' SKU' : '') + '</span></div>';
+    }
     list.forEach(function (p) {
-      var open = S.openPacker === p.name;
-      h += '<tr class="click" data-act="packer-open" data-id="' + esc(p.name) + '"><td class="b"><span class="tw">' + (open ? '▾' : '▸') + '</span><span class="sel" data-act="none">' + esc(p.name) + '</span><button class="cp" data-act="copy" data-id="' + esc(p.name) + '">' + esc(t('copy')) + '</button></td>' +
-        '<td class="num tm" title="' + esc(t('firstTipP')) + '">' + (p.first ? p.first.hm : dim) + '</td><td' + L + '>' + z(p.packing) + '</td><td class="num">' + z(p.packingOrders) + '</td><td' + L + '>' + z(p.left, 1) + '</td><td class="num">' + z(p.leftOrders, 1) +
+      var open = S.openPacker === p.name, now = !open && p.packing > 0;
+      h += '<tr class="click' + (now ? ' hasnow' : '') + '" data-act="packer-open" data-id="' + esc(p.name) + '"><td class="b"><span class="tw">' + (open ? '▾' : '▸') + '</span><span class="sel" data-act="none">' + esc(p.name) + '</span><button class="cp" data-act="copy" data-id="' + esc(p.name) + '">' + esc(t('copy')) + '</button></td>' +
+        '<td class="num tm" title="' + esc(t('firstTipP')) + '">' + (p.first ? p.first.hm : dim) + '</td><td class="num tm" title="' + esc(t(p.lastGuess ? 'justDoneTip' : 'lastTipP')) + '">' + (esc(pkLast(p, day)) || dim) +
+        '</td><td class="num tm" title="' + esc(t('idleTipP')) + '">' + (p.idle >= 0 ? '<b>' + esc(pkIdle(p)) + '</b>' : p.idle === -1 ? '<span class="dim">' + esc(t('idlePg')) + '</span>' : dim) + '</td><td' + L + '>' + z(p.packing) + '</td><td class="num">' + z(p.packingOrders) + '</td><td' + L + '>' + z(p.left, 1) + '</td><td class="num">' + z(p.leftOrders, 1) +
         '</td><td' + L + '>' + z(p.done) + '</td><td class="num">' + z(p.doneOrders) + '</td><td class="gl">' + p.split.join(' / ') + '</td><td>' + seg(p.split) + '</td></tr>';
-      if (open) h += '<tr><td colspan="10" class="sub"><table><tr><th>' + esc(t('cPackTask')) + '</th><th>' + esc(t('cLine')) + '</th><th>' + esc(t('cState')) + '</th><th>' + esc(t('cStart')) + '</th><th>' + esc(t('cEnd')) + '</th><th>' + esc(t('cUsed')) + '</th><th class="num">' + esc(t('cOrders')) + '</th><th class="num">' + esc(t('cSku')) + '</th></tr>' +
+      if (now) h += '<tr class="nowr" data-act="packer-open" data-id="' + esc(p.name) + '"><td colspan="12">' + p.open.filter(function (x) { return x.kind === 'pk'; }).sort(openOrder).map(nowLine).join('') + '</td></tr>';
+      if (open) h += '<tr><td colspan="12" class="sub"><table><tr><th>' + esc(t('cPackTask')) + '</th><th>' + esc(t('cLine')) + '</th><th>' + esc(t('cState')) + '</th><th>' + esc(t('cStart')) + '</th><th>' + esc(t('cEnd')) + '</th><th>' + esc(t('cUsed')) + '</th><th class="num">' + esc(t('cOrders')) + '</th><th class="num">' + esc(t('cSku')) + '</th></tr>' +
         p.open.sort(openOrder).map(subRow).join('') + (p.fin.length ? '<tr class="sec"><td colspan="8">' + esc(t('doneSec', p.fin.length)) + '</td></tr>' + p.fin.sort(finOrder).map(subRow).join('') : '') + '</table></td></tr>';
     });
-    if (un.left) h += '<tr class="sum"><td class="b">' + esc(t('noPacker')) + '</td><td></td><td' + L + '><span class="dim">—</span></td><td class="num dim">—</td><td' + L + '>' + z(un.left, 1) + '</td><td class="num">' + z(un.leftOrders, 1) +
+    if (un.left) h += '<tr class="sum"><td class="b">' + esc(t('noPacker')) + '</td><td></td><td></td><td></td><td' + L + '><span class="dim">—</span></td><td class="num dim">—</td><td' + L + '>' + z(un.left, 1) + '</td><td class="num">' + z(un.leftOrders, 1) +
       '</td><td' + L + '><span class="dim">—</span></td><td class="num dim">—</td><td class="gl">' + un.split.join(' / ') + '</td><td>' + seg(un.split) + '</td></tr>';
-    h += '<tr class="sum tot"><td class="b">' + esc(t('totalP')) + '</td><td></td><td' + L + '>' + z(gt.packing, 1) + '</td><td class="num">' + z(gt.packingOrders, 1) + '</td><td' + L + '>' + z(gt.left, 1) + '</td><td class="num">' + z(gt.leftOrders, 1) +
-      '</td><td' + L + '>' + z(gt.done, 1) + '</td><td class="num">' + z(gt.doneOrders, 1) + '</td><td class="gl">' + gt.split.map(fmt).join(' / ') + '</td><td>' + seg(gt.split) + '</td></tr></table></div><div class="note">' + esc(t('packNote')) + '</div></div>';
+    h += '<tr class="sum tot"><td class="b">' + esc(t('totalP')) + '</td><td></td><td></td><td></td><td' + L + '>' + z(gt.packing, 1) + '</td><td class="num">' + z(gt.packingOrders, 1) + '</td><td' + L + '>' + z(gt.left, 1) + '</td><td class="num">' + z(gt.leftOrders, 1) +
+      '</td><td' + L + '>' + z(gt.done, 1) + '</td><td class="num">' + z(gt.doneOrders, 1) + '</td><td class="gl">' + gt.split.map(fmt).join(' / ') + '</td><td>' + seg(gt.split) + '</td></tr></table></div><div class="note">' + esc(t('packNote')) + ' ' + esc(t('idleNoteP')) + '</div></div>';
     return h;
   }
   /* Phone layout of the packer tab: one card per packer, like the picker tab. */
@@ -1299,12 +1314,12 @@
     list.forEach(function (p) {
       var open = S.openPacker === p.name;
       h += '<div class="card pc"><div class="rh" data-act="packer-open" data-id="' + esc(p.name) + '"><span class="tw">' + (open ? '▾' : '▸') + '</span><span class="nm">' + esc(p.name) + '</span><span class="cnt">' + (p.first ? esc(t('cFirst')) + ' ' + p.first.hm : '') + '</span><span class="grow"></span>' +
-        '<button class="cp" data-act="copy" data-id="' + esc(p.name) + '">' + esc(t('copy')) + '</button></div>' + trio(p) + tail(p) +
-        (open ? p.open.sort(openOrder).map(otItem).join('') + (p.fin.length ? '<div class="sec">' + esc(t('doneSec', p.fin.length)) + '</div>' + p.fin.sort(finOrder).map(otItem).join('') : '') : '') + '</div>';
+        '<button class="cp" data-act="copy" data-id="' + esc(p.name) + '">' + esc(t('copy')) + '</button></div>' + (p.last ? '<div class="mut lastl">' + esc(t('cLast')) + ' ' + esc(pkLast(p, day)) + (p.idle >= 0 ? ' · ' + esc(t('cIdle')) + ' <b>' + esc(pkIdle(p)) + '</b>' : p.idle === -1 ? ' · ' + esc(t('idlePg')) : '') + '</div>' : '') + trio(p) + tail(p) +
+        (open ? p.open.sort(openOrder).map(otItem).join('') + (p.fin.length ? '<div class="sec">' + esc(t('doneSec', p.fin.length)) + '</div>' + p.fin.sort(finOrder).map(otItem).join('') : '') : p.open.filter(function (x) { return x.kind === 'pk'; }).sort(openOrder).map(otItem).join('')) + '</div>';
     });
     if (un.left) h += '<div class="card pc"><div class="rh"><span class="nm">' + esc(t('noPacker')) + '</span></div>' + trio(un, true) + tail(un) + '</div>';
     h += '<div class="card pc tot"><div class="rh"><span class="nm">' + esc(t('totalP')) + '</span></div>' + trio(gt) + tail(gt) + '</div>';
-    return h + '<div class="note">' + esc(t('packNote')) + '</div>';
+    return h + '<div class="note">' + esc(t('packNote')) + ' ' + esc(t('idleNoteP')) + '</div>';
   }
 
   /* Per carrier and line: tasks and orders by state, and which pickers are on it. */
