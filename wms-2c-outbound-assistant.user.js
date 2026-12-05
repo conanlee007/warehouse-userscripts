@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lecangs WMS 2C Outbound Assistant
 // @namespace    lecangs.wms.outbound-assistant
-// @version      1.10.0
+// @version      1.11.0
 // @description  View-only: Large Parcel 2C dashboard (stages, completion, hourly work), suggested picking-task priorities and waves, load per picker and per carrier. It only reads; it never changes WMS.
 // @homepageURL  https://github.com/conanlee007/warehouse-userscripts
 // @updateURL    https://raw.githubusercontent.com/conanlee007/warehouse-userscripts/main/wms-2c-outbound-assistant.user.js
@@ -85,7 +85,7 @@
   var LNAME = { VERY_URGENT: 'Very Urgent', URGENT: 'Urgent', NORMAL: 'Normal', TRIVIAL: 'Low' };
   var LCLS = { VERY_URGENT: 'vu', URGENT: 'u', NORMAL: 'n', TRIVIAL: 'l' };
 
-  var DEFAULT_RULES = { strategy: 'overdue', focus: '', hotLines: ['HOT(Priority)'], singleSkuMax: 1, thirdFirst: true, includeDown: true, waveQty: [10, 5], split: ['FedEx / Local hub'] };
+  var DEFAULT_RULES = { strategy: 'overdue', focus: '', ageTop: '', hotLines: ['HOT(Priority)'], singleSkuMax: 1, thirdFirst: true, includeDown: true, waveQty: [10, 5], split: ['FedEx / Local hub'] };
 
   var TEXT = {
     zh: {
@@ -112,7 +112,7 @@
       gUp: '升到', gTo: '调到', gDown: '降级', selAll: '全选这一组', inclDown: '建议里包含降级', noChange: '不用调的', show: '展开', hide: '收起', nothing: '没有需要调整的拣货单。',
       cTask: '拣货单', cWave: '波次', cLine: '快递 / 线路', cOrders: '订单', cSku: 'SKU', cDens: '每 SKU 单数', cZone: '库区', cLevel: '层高', cState: '状态', cPicker: '拣货员', cChange: '当前 → 建议', cWhy: '原因',
       whySingle: '{n} 个 SKU', whyMulti: '{n} 个 SKU', whyOther: '没超时、不是 HOT、{n} 个 SKU',
-      stAge: '订单日期优先', stAgeS: '订单日期优先', ra1: '最早的订单日期', ra2: '第二早的日期', ra3: '第三早的日期', ra4: '更晚的日期', ageWhy: '最早订单', ageTop: '最早一天还没到最高', ageRead: '已读到订单日期', ageReading: '正在读订单日期',
+      ageTopL: 'Very Urgent 截止日期', ageTopNone: '只有最早一天', raTop: '订单日期', raNext: '下一个日期', ageUn: '还没分配 · 订单日期到 {n} 为止', stAge: '订单日期优先', stAgeS: '订单日期优先', ra1: '最早的订单日期', ra2: '第二早的日期', ra3: '第三早的日期', ra4: '更晚的日期', ageWhy: '最早订单', ageTop: '最早一天还没到最高', ageRead: '已读到订单日期', ageReading: '正在读订单日期',
       ageVia: '订单日期 = 拣货单里最早一张订单的创建时间（WMS 2C 出库单列表按拣货单号查）。每张拣货单只读一次，存在这台电脑上。', ageFail: '{n} 张拣货单的订单日期没读到，保持原级别；点刷新会再读。',
       ageBad: '按拣货单号查订单时，WMS 返回的订单数远多于拣货单里的订单数，说明筛选没有生效，订单日期读不出来。所有拣货单保持原级别。',
       dlgPrio: '确认调整优先级', dlgUndo: '确认撤销上一次调整', wh: '仓库', total: '合计', cancel: '取消', submit: '确认提交', submitWave: '确认汇波', ok: '知道了',
@@ -160,7 +160,7 @@
       gUp: 'Raise to', gTo: 'Set to', gDown: 'Lower', selAll: 'Select this group', inclDown: 'Include lowering', noChange: 'No change needed', show: 'show', hide: 'hide', nothing: 'No picking task needs a change.',
       cTask: 'Pick task', cWave: 'Wave', cLine: 'Carrier / line', cOrders: 'Orders', cSku: 'SKUs', cDens: 'Orders per SKU', cZone: 'Zone', cLevel: 'Level', cState: 'Status', cPicker: 'Picker', cChange: 'Now → suggested', cWhy: 'Why',
       whySingle: '{n} SKU', whyMulti: '{n} SKUs', whyOther: 'not overdue, not HOT, {n} SKUs',
-      stAge: 'Oldest order first', stAgeS: 'Oldest first', ra1: 'oldest order date', ra2: 'second oldest date', ra3: 'third oldest date', ra4: 'later dates', ageWhy: 'Oldest order', ageTop: 'Oldest date, not yet top', ageRead: 'Order dates read', ageReading: 'reading order dates',
+      ageTopL: 'Very Urgent through', ageTopNone: 'oldest date only', raTop: 'order dates', raNext: 'next date', ageUn: 'Not assigned yet · order dates through {n}', stAge: 'Oldest order first', stAgeS: 'Oldest first', ra1: 'oldest order date', ra2: 'second oldest date', ra3: 'third oldest date', ra4: 'later dates', ageWhy: 'Oldest order', ageTop: 'Oldest date, not yet top', ageRead: 'Order dates read', ageReading: 'reading order dates',
       ageVia: 'Order date = the earliest "Created" time among the orders of the picking task (WMS 2C order list, searched by Pick#). Read once per task and kept on this computer.', ageFail: '{n} tasks: the order date could not be read, level kept; Refresh reads them again.',
       ageBad: 'A Pick# search in the WMS order list returned far more orders than the task holds, so the search was not applied and order dates cannot be read. Every task keeps its level.',
       dlgPrio: 'Confirm priority changes', dlgUndo: 'Confirm undo of the last change', wh: 'Warehouse', total: 'Total', cancel: 'Cancel', submit: 'Submit', submitWave: 'Create wave', ok: 'OK',
@@ -193,7 +193,7 @@
     function list(v, d) { return Array.isArray(v) && v.length ? v.map(function (x) { return String(x).trim(); }).filter(Boolean) : d.slice(); }
     function num(v, d) { v = +v; return v > 0 ? v : d; }
     var qty = (Array.isArray(r.waveQty) ? r.waveQty : DEFAULT_RULES.waveQty).map(Number).filter(function (n) { return n >= 2; }).sort(function (a, b) { return b - a; });
-    return { strategy: r.strategy === 'efficiency' || r.strategy === 'age' ? r.strategy : 'overdue', focus: r.focus === 'UPS' || r.focus === 'FedEx' ? r.focus : '', hotLines: list(r.hotLines, DEFAULT_RULES.hotLines), singleSkuMax: Math.round(num(r.singleSkuMax, DEFAULT_RULES.singleSkuMax)), thirdFirst: r.thirdFirst !== false,
+    return { strategy: r.strategy === 'efficiency' || r.strategy === 'age' ? r.strategy : 'overdue', focus: r.focus === 'UPS' || r.focus === 'FedEx' ? r.focus : '', ageTop: /^\d{4}-\d{2}-\d{2}$/.test(r.ageTop) ? r.ageTop : '', hotLines: list(r.hotLines, DEFAULT_RULES.hotLines), singleSkuMax: Math.round(num(r.singleSkuMax, DEFAULT_RULES.singleSkuMax)), thirdFirst: r.thirdFirst !== false,
       includeDown: r.includeDown !== false, waveQty: qty.length ? qty.filter(function (n, i) { return qty.indexOf(n) === i; }) : DEFAULT_RULES.waveQty.slice(), split: Array.isArray(r.split) ? list(r.split, []) : DEFAULT_RULES.split.slice() };
   }
   /* Phone: a narrow screen. WMS fixes its page width at 1200, so a phone shrinks everything to about a third.
@@ -433,6 +433,8 @@
        3 the third oldest date                      -> Normal
        4 every later date                           -> Low
        A task whose order date could not be read keeps its level.
+       rules.ageTop (2026-12-05, "Very Urgent through"): a date chosen by the user; every date up to it shares the top level, and the
+       dates after it take Urgent, Normal, Low in order. Empty, or older than the oldest date present: the oldest date only.
      Low Priority is the lowest level in WMS, below Normal. */
   function stratOn() { return S.rules.strategy === 'efficiency' || S.rules.strategy === 'age' ? S.rules.strategy : 'overdue'; }
   /* Carrier focus (2026-11-30): "do UPS first" puts FedEx on hold and the other way round. Used when one carrier's floor is full.
@@ -450,7 +452,21 @@
     var s = baseSuggest(x);
     return RANK[s.to] >= RANK.URGENT ? s : { to: 'NORMAL', why: [['go', famOf(x.carrier) === focusOn() ? t('fcFirst', focusOn()) : t('whyGo')]] };
   }
-  function ageRank(x) { var a = S.prio && S.prio.age; return a && !a.bad && x.first ? a.dates.indexOf(x.first.d) : -1; }
+  /* d: the order dates present, oldest first; d[0..n] share the top level */
+  function ageSteps() {
+    var a = S.prio && S.prio.age, d = a && !a.bad ? a.dates : [], top = S.rules.ageTop, n = 0;
+    while (top && n < d.length - 1 && d[n + 1] <= top) n++;
+    return { d: d, n: n };
+  }
+  function ageRank(x) { if (!x.first) return -1; var st = ageSteps(), i = st.d.indexOf(x.first.d); return i < 0 ? -1 : Math.max(0, i - st.n); }
+  /* Open tasks of the top dates that nobody has taken yet. */
+  function ageUn() {
+    if (stratOn() !== 'age' || !S.prio) return null;
+    var st = ageSteps();
+    if (!st.d.length) return null;
+    var rows = S.prio.tasks.filter(function (x) { return x.eligible && x.status === 'CREATED' && ageRank(x) === 0; }).sort(byFirst);
+    return { rows: rows, title: t('ageUn', st.d[st.n].slice(5)), orders: rows.reduce(function (a, x) { return a + x.orders; }, 0) };
+  }
   function byFirst(a, b) { var ka = a.first ? a.first.key : '9', kb = b.first ? b.first.key : '9'; return ka < kb ? -1 : ka > kb ? 1 : 0; }
   function firstText(x) { return t('ageWhy') + ' ' + x.first.d.slice(5) + ' ' + x.first.hm; }
   function baseSuggest(x) {
@@ -973,6 +989,7 @@
       (VIEW_ONLY ? '<div class="bar"><span class="vo">' + esc(t('vo')) + '</span><span class="muted">' + esc(t('voNote')) + '</span></div></div>' : (trial && sel.length ? '<div class="trial">' + esc(t('trialPrio')) + '</div>' : '') +
       '<div class="bar"><button class="btn pri big" data-act="prio-ask"' + (sel.length && !S.busy && !S.loading ? '' : ' disabled') + '>' + esc(trial ? t('runTrial') : t('run', sel.length)) + '</button>' +
       '<button class="btn big" data-act="undo"' + dis() + '>' + esc(t('undo')) + '</button><span class="muted">' + esc(t('lastRun')) + colon() + (last ? logWhen(last) + ' · ' + logWhat(last) + ' · ' + logRes(last) : esc(t('none'))) + '</span></div></div>');
+    h += ageUnHtml(list, false);
     if (!groups.length) h += '<div class="empty">' + esc(t('nothing')) + '</div>';
     groups.forEach(function (g) {
       var open = !S.collapsed[g.key], all = g.rows.every(function (c) { return !S.unsel[c.task.id]; });
@@ -1002,9 +1019,9 @@
   function baseLines() {
     var n = S.rules.singleSkuMax, hot = S.rules.hotLines.join(' / ');
     if (stratOn() === 'age') {
-      var d = (S.prio && S.prio.age && S.prio.age.dates) || [];
-      return [['VERY_URGENT', t('ra1') + (d[0] ? ' ' + d[0].slice(5) : '')], ['URGENT', t('ra2') + (d[1] ? ' ' + d[1].slice(5) : '')], ['NORMAL', t('ra3') + (d[2] ? ' ' + d[2].slice(5) : '')],
-        ['TRIVIAL', t('ra4') + (d[3] ? ' ' + d[3].slice(5) + (d.length > 4 ? ' → ' + d[d.length - 1].slice(5) : '') : '')]];
+      var st = ageSteps(), d = st.d, k = st.n, md = function (i) { return d[i] ? ' ' + d[i].slice(5) : ''; };
+      return [['VERY_URGENT', k ? t('raTop') + md(0) + ' → ' + d[k].slice(5) : t('ra1') + md(0)], ['URGENT', t(k ? 'raNext' : 'ra2') + md(k + 1)], ['NORMAL', t(k ? 'raNext' : 'ra3') + md(k + 2)],
+        ['TRIVIAL', t('ra4') + (d[k + 3] ? ' ' + d[k + 3].slice(5) + (d.length > k + 4 ? ' → ' + d[d.length - 1].slice(5) : '') : '')]];
     }
     if (stratOn() === 'overdue') return [['VERY_URGENT', t('ro1')], ['URGENT', t('ro2')], ['NORMAL', t('ro3', n) + ' ' + hot], ['TRIVIAL', t('rule4')]];
     var third = S.rules.thirdFirst ? 'NORMAL' : 'TRIVIAL', fourth = S.rules.thirdFirst ? 'TRIVIAL' : 'NORMAL';
@@ -1020,7 +1037,26 @@
     var a = S.prio && S.prio.age;
     if (!a) return '';
     if (a.bad) return '<div class="rnote bad">' + esc(t('ageBad')) + '</div>';
-    return '<div class="rnote">' + esc(t('ageVia')) + '</div>' + (a.fail ? '<div class="rnote bad">' + esc(t('ageFail', a.fail)) + '</div>' : '');
+    return ageTopSel() + '<div class="rnote">' + esc(t('ageVia')) + '</div>' + (a.fail ? '<div class="rnote bad">' + esc(t('ageFail', a.fail)) + '</div>' : '');
+  }
+  function ageTopSel() {
+    var d = ageSteps().d, top = S.rules.ageTop;
+    if (!d.length) return '';
+    var cur = top && top > d[0] ? top : '', opts = d.slice(1);
+    if (cur && opts.indexOf(cur) < 0) { opts.push(cur); opts.sort(); }      // a chosen date with no task of its own still counts
+    return '<div class="agetop"><b>' + esc(t('ageTopL')) + '</b><select data-bind="age-top"' + dis() + '><option value="">' + esc(t('ageTopNone')) + ' (' + d[0].slice(5) + ')</option>' +
+      opts.map(function (v) { return '<option value="' + v + '"' + (v === cur ? ' selected' : '') + '>' + v.slice(5) + '</option>'; }).join('') + '</select></div>';
+  }
+  /* The card of top-date tasks that are still unassigned; a task that also has a suggested change shows it, with its checkbox. */
+  function ageUnHtml(list, phone) {
+    var au = ageUn();
+    if (!au) return '';
+    var byId = {}, open = !S.collapsed.ageun;
+    list.forEach(function (c) { byId[c.task.id] = c; });
+    var h = '<div class="card ageun"><div class="' + (phone ? 'gh' : 'ch') + '"><span class="grp" data-act="fold" data-id="ageun"><span class="tw">' + (open ? '▾' : '▸') + '</span><b>' + esc(au.title) + '</b> <span class="cnt">' + au.rows.length + ' ' + esc(t('tasks')) + ' / ' + fmt(au.orders) + ' ' + esc(t('orders')) + '</span></span></div>';
+    if (open && au.rows.length) h += phone ? au.rows.slice(0, S.more.ageun ? 300 : MORE).map(function (x) { return prioItem(x, byId[x.id] || null, false); }).join('') + moreBtn('ageun', Math.min(au.rows.length, 300)) :
+      '<div class="scroll"><table>' + prioHead(true) + au.rows.map(function (x) { var c = byId[x.id]; return c ? prioRow(x, c, false) : prioRow(x, null, false).replace('<tr>', '<tr><td></td>'); }).join('') + '</table></div>';
+    return h + '</div>';
   }
   function ageChip(x) { return stratOn() === 'age' && x.first ? '<span class="why age">' + esc(firstText(x)) + '</span>' : ''; }
   function dueNote() {
@@ -1047,6 +1083,7 @@
       '<div class="swrow"><div class="swl">' + esc(t('focus')) + '</div>' + focusSwitch() + '</div>' + holdBar() +
       (S.ruleOpen ? '<div class="rlist">' + ruleLines().map(function (r) { return '<div>' + chip(r[0]) + ' ' + esc(r[1]) + '</div>'; }).join('') + '</div>' : '') + dueNote() + '</div>';
     if (trial && sel.length && !VIEW_ONLY) h += '<div class="msg warnbox">' + esc(t('trialPrio')) + '</div>';
+    h += ageUnHtml(list, true);
     if (!groups.length) h += '<div class="empty">' + esc(t('nothing')) + '</div>';
     groups.forEach(function (g) {
       var open = !S.collapsed[g.key], all = g.rows.every(function (c) { return !S.unsel[c.task.id]; }), rows = S.more[g.key] ? g.rows : g.rows.slice(0, MORE);
@@ -1512,7 +1549,7 @@
     function val(n) { return el(n) ? el(n).value : ''; }
     function list(n) { return val(n).split(/[,，]/).map(function (s) { return s.trim(); }).filter(Boolean); }
     var old = S.rules.waveQty.join(',') + '|' + S.rules.split.join(',');
-    S.rules = cleanRules({ strategy: S.rules.strategy, focus: S.rules.focus, hotLines: list('hotLines'), singleSkuMax: val('singleSkuMax'), thirdFirst: !!(el('thirdFirst') && el('thirdFirst').checked), includeDown: S.rules.includeDown, waveQty: list('waveQty'), split: list('split') });
+    S.rules = cleanRules({ strategy: S.rules.strategy, focus: S.rules.focus, ageTop: S.rules.ageTop, hotLines: list('hotLines'), singleSkuMax: val('singleSkuMax'), thirdFirst: !!(el('thirdFirst') && el('thirdFirst').checked), includeDown: S.rules.includeDown, waveQty: list('waveQty'), split: list('split') });
     savePrefs(); closeDlg(); S.unsel = {};
     /* wave thresholds and the C/NC split change what has to be counted, so the pool is read again next time */
     if (old !== S.rules.waveQty.join(',') + '|' + S.rules.split.join(',')) { S.wave = null; if (S.tab === 'wave') { refresh(); return; } }
@@ -1618,7 +1655,7 @@
     }
     else if (act === 'rules') { if (!S.busy) openDlg(rulesDlg()); }
     else if (act === 'rules-save') saveRules();
-    else if (act === 'rules-reset') { S.rules = cleanRules(merge(DEFAULT_RULES, { includeDown: S.rules.includeDown, focus: S.rules.focus })); openDlg(rulesDlg()); }
+    else if (act === 'rules-reset') { S.rules = cleanRules(merge(DEFAULT_RULES, { includeDown: S.rules.includeDown, focus: S.rules.focus, ageTop: S.rules.ageTop })); openDlg(rulesDlg()); }
     else if (act === 'dlg-close') { S.pending = null; closeDlg(); }
     else if (VIEW_ONLY && /^(prio-ask|prio-go|undo|wave-ask|wave-go)$/.test(act)) return;
     else if (act === 'prio-ask') askPrio();
@@ -1632,6 +1669,7 @@
     if (bind === 'board-auto') { Board.setAuto(+el.value); }
     else if (bind === 'row') { if (el.checked) delete S.unsel[id]; else S.unsel[id] = 1; render(); }
     else if (bind === 'all') { groupsOf(changes()).forEach(function (g) { if (g.key === id) g.rows.forEach(function (c) { if (el.checked) delete S.unsel[c.task.id]; else S.unsel[c.task.id] = 1; }); }); render(); }
+    else if (bind === 'age-top') { S.rules.ageTop = /^\d{4}-\d{2}-\d{2}$/.test(el.value) ? el.value : ''; savePrefs(); S.unsel = {}; S.notice = ''; render(); }
     else if (bind === 'down') { S.rules.includeDown = el.checked; savePrefs(); render(); }
     else if (bind === 'pk-key') { S.pkSort = { key: el.value, dir: el.value === 'name' ? 1 : S.pkSort.dir }; savePrefs(); render(); }
     else if (bind === 'pg-key') { S.pgSort = { key: el.value, dir: el.value === 'name' || el.value === 'first' ? 1 : -1 }; savePrefs(); render(); }
@@ -2222,7 +2260,7 @@
       '.sw{display:inline-flex;border:1px solid #d0d5dd;border-radius:8px;overflow:hidden}.sw button{border:0;background:#fff;padding:5px 12px;font:inherit;font-size:12px;color:#475467;cursor:pointer;white-space:nowrap}.sw button+button{border-left:1px solid #d0d5dd}.sw button.on{background:#2f6bff;color:#fff;font-weight:600}',
       '.rule.fc{padding-top:0}.rule.fc.top{padding-top:10px}.ph .swrow.top{padding-top:10px}.sw button.on.warn{background:#b54708}.hold{margin:0 16px 10px;padding:8px 12px;border-radius:8px;background:#fffaeb;border:1px solid #fedf89;color:#93370d;font-size:12px;font-weight:600}.why.hold{background:#fffaeb;color:#93370d}.why.go{background:#ecfdf3;color:#067647}tr.held td{color:#98a2b3}tr.held td .why{color:#93370d}',
       '.ph .swl{font-size:12px;color:#667085;padding:0 0 4px}.ph .hold{margin:0 12px 10px;font-size:13px}.ph .row.held .chips,.ph .row.held .big{opacity:.5}',
-      '.rnote{padding:0 16px 10px;font-size:12px;color:#667085}.rnote.bad{color:#b42318;font-weight:600}.why.due{background:#fffaeb;color:#b54708}.why.age{background:#eef4ff;color:#3538cd}.duec{color:#b54708}',
+      '.rnote{padding:0 16px 10px;font-size:12px;color:#667085}.rnote.bad{color:#b42318;font-weight:600}.why.due{background:#fffaeb;color:#b54708}.why.age{background:#eef4ff;color:#3538cd}.agetop{display:flex;align-items:center;gap:10px;padding:0 16px 10px;font-size:13px}.ph .agetop select{flex:1;min-width:0;height:36px;font-size:16px}.card.ageun b{color:#b54708}.duec{color:#b54708}',
       '.ph .swrow{padding:0 12px 10px}.ph .sw{display:flex}.ph .sw button{flex:1;padding:9px 10px;font-size:14px}.ph .rnote{padding:0 12px 10px;font-size:12px}',
       '.trial{margin:0 16px 10px;padding:8px 12px;border-radius:8px;background:#fffaeb;border:1px solid #fedf89;color:#93370d;font-size:12px}',
       '.bar{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:12px 16px;border-top:1px solid #f0f2f5}',
