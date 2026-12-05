@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lecangs WMS 2C Outbound Assistant
 // @namespace    lecangs.wms.outbound-assistant
-// @version      1.9.0
+// @version      1.10.0
 // @description  View-only: Large Parcel 2C dashboard (stages, completion, hourly work), suggested picking-task priorities and waves, load per picker and per carrier. It only reads; it never changes WMS.
 // @homepageURL  https://github.com/conanlee007/warehouse-userscripts
 // @updateURL    https://raw.githubusercontent.com/conanlee007/warehouse-userscripts/main/wms-2c-outbound-assistant.user.js
@@ -24,6 +24,8 @@
  *   POST /api/i18n/enums?enumClazz=OutboundDeadlineEnum   the options of the WMS "Outbound deadline" filter (to find "Overdue tomorrow" = due today)
  *   POST /api/outbound/pack/pageSearch, /statusCount       pack tasks (packer tab): open ones, and those finished today
  *   POST /api/outbound/pick/queryPickDetail               the locations of one picking task; asked once per task, then kept on this computer
+ *   POST /api/outbound/order/2c/pageSearch                the orders of one picking task (searched by Pick#), for their created time; only under
+ *                                                         "Oldest order first", asked once per task, then kept on this computer
  *   POST /api/outbound/wave/analysis/countOrder, /queryByPage, /summaryAll   the pool waiting to be waved
  *   POST /api/outbound/wave/getOutboundWaveTaskListForPage   wave history
  *   POST /api/outbound/order/2c/countGroupByStatus, /api/dash/view/orderCompletion, /api/dash/view/queryOutboundHourDimension   dashboard counts
@@ -38,9 +40,10 @@
   var HOST_ID = 'wms-2c-assistant-host';
   if (window.top !== window.self || document.getElementById(HOST_ID)) return;
 
-  var FAB_KEY = 'wms2cAssistant.fab', PREF_KEY = 'wms2cAssistant.prefs', TRIAL_KEY = 'wms2cAssistant.trial', LOG_KEY = 'wms2cAssistant.log', VISIT_KEY = 'wms2cAssistant.visits';
+  var FAB_KEY = 'wms2cAssistant.fab', PREF_KEY = 'wms2cAssistant.prefs', TRIAL_KEY = 'wms2cAssistant.trial', LOG_KEY = 'wms2cAssistant.log', VISIT_KEY = 'wms2cAssistant.visits', FIRST_KEY = 'wms2cAssistant.firstOrder';
   var PAGE_PICK = 100;            // picking tasks per request, as the page does
   var POOL = 4;                   // requests in flight at once
+  var FIRST_POOL = 3, PAGE_ORDER = 100;   // order-list requests in flight at once (one per new picking task), orders per request as the page does
   var VISIT_POOL = 3;             // pick-detail requests in flight at once (one per multi-location task, once a day)
   var STALE_MS = 3 * 60 * 1000;   // data older than this is re-read before anything is submitted
   var CHUNK = 50;                 // (unused in the view-only build)
@@ -60,6 +63,7 @@
     tree: '/api/wmsCarrier/getDirectsCascader/',
     pickPage: '/api/outbound/pick/queryPickTaskByPage',
     pickDetail: '/api/outbound/pick/queryPickDetail',
+    orderPage: '/api/outbound/order/2c/pageSearch',
     enums: '/api/i18n/enums?enumClazz=',
     packPage: '/api/outbound/pack/pageSearch',
     packCount: '/api/outbound/pack/statusCount',
@@ -108,6 +112,9 @@
       gUp: '升到', gTo: '调到', gDown: '降级', selAll: '全选这一组', inclDown: '建议里包含降级', noChange: '不用调的', show: '展开', hide: '收起', nothing: '没有需要调整的拣货单。',
       cTask: '拣货单', cWave: '波次', cLine: '快递 / 线路', cOrders: '订单', cSku: 'SKU', cDens: '每 SKU 单数', cZone: '库区', cLevel: '层高', cState: '状态', cPicker: '拣货员', cChange: '当前 → 建议', cWhy: '原因',
       whySingle: '{n} 个 SKU', whyMulti: '{n} 个 SKU', whyOther: '没超时、不是 HOT、{n} 个 SKU',
+      stAge: '订单日期优先', stAgeS: '订单日期优先', ra1: '最早的订单日期', ra2: '第二早的日期', ra3: '第三早的日期', ra4: '更晚的日期', ageWhy: '最早订单', ageTop: '最早一天还没到最高', ageRead: '已读到订单日期', ageReading: '正在读订单日期',
+      ageVia: '订单日期 = 拣货单里最早一张订单的创建时间（WMS 2C 出库单列表按拣货单号查）。每张拣货单只读一次，存在这台电脑上。', ageFail: '{n} 张拣货单的订单日期没读到，保持原级别；点刷新会再读。',
+      ageBad: '按拣货单号查订单时，WMS 返回的订单数远多于拣货单里的订单数，说明筛选没有生效，订单日期读不出来。所有拣货单保持原级别。',
       dlgPrio: '确认调整优先级', dlgUndo: '确认撤销上一次调整', wh: '仓库', total: '合计', cancel: '取消', submit: '确认提交', submitWave: '确认汇波', ok: '知道了',
       warnPrio: '提交后会立刻改到 WMS 上。执行完会重新读取核对，可以用"撤销上一次"改回去。', oneTask: '首次试运行，只提交这 1 张', excluded: '不含 AGV 和紧急拣货任务',
       resPrio: '调整结果', sent: '已提交', verified: '核对一致', mismatch: '没有变成预期档位', gone: '已不在待拣 / 未分配（可能已开始拣货）', failed: '提交失败',
@@ -153,6 +160,9 @@
       gUp: 'Raise to', gTo: 'Set to', gDown: 'Lower', selAll: 'Select this group', inclDown: 'Include lowering', noChange: 'No change needed', show: 'show', hide: 'hide', nothing: 'No picking task needs a change.',
       cTask: 'Pick task', cWave: 'Wave', cLine: 'Carrier / line', cOrders: 'Orders', cSku: 'SKUs', cDens: 'Orders per SKU', cZone: 'Zone', cLevel: 'Level', cState: 'Status', cPicker: 'Picker', cChange: 'Now → suggested', cWhy: 'Why',
       whySingle: '{n} SKU', whyMulti: '{n} SKUs', whyOther: 'not overdue, not HOT, {n} SKUs',
+      stAge: 'Oldest order first', stAgeS: 'Oldest first', ra1: 'oldest order date', ra2: 'second oldest date', ra3: 'third oldest date', ra4: 'later dates', ageWhy: 'Oldest order', ageTop: 'Oldest date, not yet top', ageRead: 'Order dates read', ageReading: 'reading order dates',
+      ageVia: 'Order date = the earliest "Created" time among the orders of the picking task (WMS 2C order list, searched by Pick#). Read once per task and kept on this computer.', ageFail: '{n} tasks: the order date could not be read, level kept; Refresh reads them again.',
+      ageBad: 'A Pick# search in the WMS order list returned far more orders than the task holds, so the search was not applied and order dates cannot be read. Every task keeps its level.',
       dlgPrio: 'Confirm priority changes', dlgUndo: 'Confirm undo of the last change', wh: 'Warehouse', total: 'Total', cancel: 'Cancel', submit: 'Submit', submitWave: 'Create wave', ok: 'OK',
       warnPrio: 'This changes WMS right away. Afterwards the tasks are read again and checked; "Undo last" puts them back.', oneTask: 'First trial, only this one task is submitted', excluded: 'AGV and urgent picking tasks are left out',
       resPrio: 'Result', sent: 'Submitted', verified: 'checked OK', mismatch: 'not at the expected level', gone: 'no longer awaiting / unassigned (picking may have started)', failed: 'Submit failed',
@@ -183,7 +193,7 @@
     function list(v, d) { return Array.isArray(v) && v.length ? v.map(function (x) { return String(x).trim(); }).filter(Boolean) : d.slice(); }
     function num(v, d) { v = +v; return v > 0 ? v : d; }
     var qty = (Array.isArray(r.waveQty) ? r.waveQty : DEFAULT_RULES.waveQty).map(Number).filter(function (n) { return n >= 2; }).sort(function (a, b) { return b - a; });
-    return { strategy: r.strategy === 'efficiency' ? 'efficiency' : 'overdue', focus: r.focus === 'UPS' || r.focus === 'FedEx' ? r.focus : '', hotLines: list(r.hotLines, DEFAULT_RULES.hotLines), singleSkuMax: Math.round(num(r.singleSkuMax, DEFAULT_RULES.singleSkuMax)), thirdFirst: r.thirdFirst !== false,
+    return { strategy: r.strategy === 'efficiency' || r.strategy === 'age' ? r.strategy : 'overdue', focus: r.focus === 'UPS' || r.focus === 'FedEx' ? r.focus : '', hotLines: list(r.hotLines, DEFAULT_RULES.hotLines), singleSkuMax: Math.round(num(r.singleSkuMax, DEFAULT_RULES.singleSkuMax)), thirdFirst: r.thirdFirst !== false,
       includeDown: r.includeDown !== false, waveQty: qty.length ? qty.filter(function (n, i) { return qty.indexOf(n) === i; }) : DEFAULT_RULES.waveQty.slice(), split: Array.isArray(r.split) ? list(r.split, []) : DEFAULT_RULES.split.slice() };
   }
   /* Phone: a narrow screen. WMS fixes its page width at 1200, so a phone shrinks everything to about a third.
@@ -357,6 +367,53 @@
       return { tasks: tasks, dueAll: dueAll, dueErr: dueErr };
     });
   }
+  /* "Oldest order first": a picking task carries no order date. The WMS 2C order list can be searched by "Wave# / Pick# / Pack# / Review#"
+     (aggregatedSearchCode) and every order row has receivingTime, shown there as "Created". The orders of a task do not change, so a task
+     is asked once and its earliest time is kept in localStorage; later reads only ask for the tasks that are new.
+     Guard: an answer with far more orders than the task holds means WMS did not apply the Pick# search; reading stops and no date is used. */
+  function firstOrder(x, day) {
+    var base = { pageSize: PAGE_ORDER, aggregatedSearchCode: x.code, createStartTime: shiftDate(day, -60) + ' 00:00:00', createEndTime: day + ' 23:59:59', status: null }, min = '', seen = 0;
+    function page(p) {
+      return apiRaw('POST', U.orderPage, merge(base, { currentPage: p })).then(function (j) {
+        var rows = j.data || [], total = +j.totalCount || rows.length;
+        if (total > Math.max(x.orders * 2, x.orders + 20)) { var e = new Error('Pick# search not applied'); e.notApplied = true; throw e; }
+        rows.forEach(function (r) { var v = tm(r.receivingTime); if (v && (!min || v.key < min)) min = v.key; });
+        seen += rows.length;
+        return seen < total && rows.length && p < 20 ? page(p + 1) : min;
+      });
+    }
+    return page(1);
+  }
+  function loadFirst(wh, tasks) {
+    var day = nowIn(wh.tz).date, saved = readJson(FIRST_KEY, null), map = saved && saved.wh === wh.id ? saved.map || {} : {};
+    var st = { todo: 0, done: 0, fail: 0, bad: false, dates: [] };
+    var need = tasks.filter(function (x) { return x.eligible && x.code && !map[x.id]; });
+    st.todo = need.length;
+    function prog() { S.prog = t('ageReading') + ' ' + st.done + ' / ' + st.todo; render(); }
+    var jobs = need.map(function (x) {
+      return function () {
+        if (st.bad || S.authLost) return Promise.resolve();
+        return firstOrder(x, day).then(function (v) { if (v) map[x.id] = v; else st.fail++; }, function (e) { if (e && e.notApplied) st.bad = true; else st.fail++; }).then(function () {
+          st.done++;
+          if (st.done % 10 === 0) prog();
+        });
+      };
+    });
+    if (need.length) prog();
+    return pool(jobs, FIRST_POOL).then(null, function () { /* each job handles its own failure */ }).then(function () {
+      S.prog = '';
+      if (S.authLost) throw new Error(t('signIn'));
+      var keep = {}, seen = {};
+      if (!st.bad) tasks.forEach(function (x) {
+        if (!map[x.id]) return;
+        keep[x.id] = map[x.id]; x.first = tm(map[x.id]);
+        if (x.eligible && x.first) seen[x.first.d] = 1;
+      });
+      if (!st.bad) writeJson(FIRST_KEY, { wh: wh.id, map: keep });      // only the tasks still open are kept
+      st.dates = Object.keys(seen).sort();
+      return st;
+    });
+  }
   function density(x) { return x.orders / Math.max(1, x.skus); }
   function isHot(x) { return S.rules.hotLines.some(function (h) { return same(h, x.line); }); }
   /* Two strategies (2026-11-29), chosen with the switch on the priority tab and kept in the rules.
@@ -370,8 +427,14 @@
        2 the other single-SKU tasks      -> Urgent
        3 remaining overdue, and HOT line -> Normal   (or Low when rules.thirdFirst is off)
        4 everything else                 -> Low      (or Normal when rules.thirdFirst is off)
+     "Oldest order first" (2026-12-05): the date of a task is the created time of its oldest order. Highest first:
+       1 the oldest order date among the open tasks -> Very Urgent
+       2 the second oldest date                     -> Urgent
+       3 the third oldest date                      -> Normal
+       4 every later date                           -> Low
+       A task whose order date could not be read keeps its level.
      Low Priority is the lowest level in WMS, below Normal. */
-  function stratOn() { return S.rules.strategy === 'efficiency' ? 'efficiency' : 'overdue'; }
+  function stratOn() { return S.rules.strategy === 'efficiency' || S.rules.strategy === 'age' ? S.rules.strategy : 'overdue'; }
   /* Carrier focus (2026-11-30): "do UPS first" puts FedEx on hold and the other way round. Used when one carrier's floor is full.
      The carrier on hold: every task -> Low. Everything else keeps the two top levels of the strategy; the rest of it is Normal.
      Carriers that are neither FedEx nor UPS are never on hold. */
@@ -387,8 +450,15 @@
     var s = baseSuggest(x);
     return RANK[s.to] >= RANK.URGENT ? s : { to: 'NORMAL', why: [['go', famOf(x.carrier) === focusOn() ? t('fcFirst', focusOn()) : t('whyGo')]] };
   }
+  function ageRank(x) { var a = S.prio && S.prio.age; return a && !a.bad && x.first ? a.dates.indexOf(x.first.d) : -1; }
+  function byFirst(a, b) { var ka = a.first ? a.first.key : '9', kb = b.first ? b.first.key : '9'; return ka < kb ? -1 : ka > kb ? 1 : 0; }
+  function firstText(x) { return t('ageWhy') + ' ' + x.first.d.slice(5) + ' ' + x.first.hm; }
   function baseSuggest(x) {
     var hot = isHot(x), one = x.skus <= S.rules.singleSkuMax, why = [];
+    if (stratOn() === 'age') {
+      var rk = ageRank(x);
+      return rk < 0 ? { to: x.cur, why: [] } : { to: LEVELS[Math.min(rk, 3)], why: [['age', firstText(x)]] };
+    }
     if (stratOn() === 'overdue') {
       if (x.over) return { to: 'VERY_URGENT', why: [['over', t('overdue')]] };
       if (x.due) return { to: 'URGENT', why: [['due', t('dueToday')]] };
@@ -409,7 +479,7 @@
       var s = suggest(x);
       return { task: x, to: s.to, why: s.why, hold: !!s.hold, dir: RANK[s.to] > RANK[x.cur] ? 'up' : RANK[s.to] < RANK[x.cur] ? 'down' : '' };
     }).filter(function (c) { return c.dir; }).sort(function (a, b) {
-      return (b.task.over - a.task.over) || (b.task.due - a.task.due) || (a.task.skus - b.task.skus) || (b.task.orders - a.task.orders);
+      return (stratOn() === 'age' && byFirst(a.task, b.task)) || (b.task.over - a.task.over) || (b.task.due - a.task.due) || (a.task.skus - b.task.skus) || (b.task.orders - a.task.orders);
     });
   }
   function isSel(c) { return !S.unsel[c.task.id] && (c.dir !== 'down' || c.hold || S.rules.includeDown); }
@@ -431,7 +501,12 @@
       whSeen(wh);
       /* the due-today reads are only made for the strategy that uses them */
       return (stratOn() === 'overdue' ? deadlines() : Promise.resolve(null)).then(function (dl) {
-        return fetchTasks(wh, dl && dl.due).then(function (r) { S.prio = { at: Date.now(), tasks: r.tasks, dl: dl, dueAll: r.dueAll, dueErr: r.dueErr }; });
+        return fetchTasks(wh, dl && dl.due).then(function (r) {
+          /* the order dates are only read for the strategy that uses them */
+          return (stratOn() === 'age' ? loadFirst(wh, r.tasks) : Promise.resolve(null)).then(function (age) {
+            S.prio = { at: Date.now(), tasks: r.tasks, dl: dl, dueAll: r.dueAll, dueErr: r.dueErr, age: age };
+          });
+        });
       });
     });
   }
@@ -857,11 +932,11 @@
     if (PHONE) $hd.innerHTML = '<div class="r1"><div class="ttl">' + esc(t('titleS')) + '</div>' + (wh ? '<span class="wh">' + esc(wh.code) + '</span>' : '') + '<span class="grow"></span>' +
       '<button class="btn pri" data-act="refresh"' + (S.busy || S.loading ? ' disabled' : '') + '>' + esc(t('refresh')) + '</button><button class="btn x" data-act="close" title="' + esc(t('close')) + '">✕</button></div>' +
       '<div class="r2">' + (onBoard ? '<span class="muted bstatus">' + Board.statusHtml() + '</span><select data-bind="board-auto" title="' + esc(t('auto')) + '">' + autoOpts + '</select>' :
-        '<span class="muted">' + (S.loading ? esc(t('loading')) + '…' : d ? esc(t('readAt')) + ' ' + whClock(d.at) + ' · ' + esc(readNote()) : esc(readNote())) + '</span><button class="btn sm" data-act="rules">' + esc(t('rules')) + '</button>') +
+        '<span class="muted">' + (S.loading ? esc(t('loading')) + (S.prog ? ' · ' + esc(S.prog) : '') + '…' : d ? esc(t('readAt')) + ' ' + whClock(d.at) + ' · ' + esc(readNote()) : esc(readNote())) + '</span><button class="btn sm" data-act="rules">' + esc(t('rules')) + '</button>') +
       '<button class="btn sm" data-act="lang">' + (S.lang === 'zh' ? 'EN' : '中文') + '</button></div>';
     else
     $hd.innerHTML = '<div class="ttl">' + esc(t('title')) + '</div>' + (wh ? '<span class="wh">' + esc(wh.code) + '</span>' : '') + (VIEW_ONLY ? '<span class="vo" title="' + esc(t('voNote')) + '">' + esc(t('vo')) + '</span>' : '') +
-      (onBoard ? '<label class="muted">' + esc(t('auto')) + '<select data-bind="board-auto">' + autoOpts + '</select></label><span class="muted bstatus">' + Board.statusHtml() + '</span>' : '<span class="muted">' + (S.loading ? esc(t('loading')) + '…' : d ? esc(t('readAt')) + ' ' + whClock(d.at) + '（' + esc(t('whTime')) + '）· ' + esc(readNote()) : esc(readNote())) + '</span>') +
+      (onBoard ? '<label class="muted">' + esc(t('auto')) + '<select data-bind="board-auto">' + autoOpts + '</select></label><span class="muted bstatus">' + Board.statusHtml() + '</span>' : '<span class="muted">' + (S.loading ? esc(t('loading')) + (S.prog ? ' · ' + esc(S.prog) : '') + '…' : d ? esc(t('readAt')) + ' ' + whClock(d.at) + '（' + esc(t('whTime')) + '）· ' + esc(readNote()) : esc(readNote())) + '</span>') +
       '<button class="btn pri" data-act="refresh"' + (S.busy || S.loading ? ' disabled' : '') + '>' + esc(t('refresh')) + '</button><span class="grow"></span>' +
       '<button class="btn" data-act="rules">' + esc(t('rules')) + '</button><button class="btn" data-act="lang">' + (S.lang === 'zh' ? 'EN' : '中文') + '</button><button class="btn" data-act="close" title="' + esc(t('close')) + '">✕</button>';
     $tabs.innerHTML = [['board', 'tabBoard'], ['prio', 'tabPrio'], ['wave', 'tabWave'], ['picker', 'tabPicker'], ['packer', 'tabPacker'], ['carrier', 'tabCarrier'], ['log', 'tabLog']].filter(function (x) { return !VIEW_ONLY || x[0] !== 'log'; }).map(function (x) { return '<div class="tab' + (S.tab === x[0] ? ' on' : '') + '" data-act="tab" data-id="' + x[0] + '">' + esc(PHONE && S.lang !== 'zh' ? TAB_SHORT[x[0]] : t(x[1])) + '</div>'; }).join('');
@@ -870,7 +945,7 @@
     $body.hidden = onBoard; $bwrap.hidden = !onBoard; Board.setActive(onBoard);
     if (onBoard) return;
     var top = (S.error ? '<div class="msg bad">' + esc(S.error) + '</div>' : '') + (S.notice ? '<div class="msg warnbox">' + esc(S.notice) + '</div>' : '') + (S.busy ? '<div class="msg info">' + esc(t('busy')) + '…</div>' : '');
-    $body.innerHTML = top + (S.tab === 'log' ? logView() : !d ? '<div class="empty">' + esc(S.loading ? t('loading') + '…' : t('notRead')) + '</div>' : S.tab === 'wave' ? waveView() : S.tab === 'picker' ? pickerView() : S.tab === 'packer' ? packerView() : S.tab === 'carrier' ? carrierView() : prioView());
+    $body.innerHTML = top + (S.tab === 'log' ? logView() : !d ? '<div class="empty">' + esc(S.loading ? t('loading') + (S.prog ? ' · ' + S.prog : '') + '…' : t('notRead')) + '</div>' : S.tab === 'wave' ? waveView() : S.tab === 'picker' ? pickerView() : S.tab === 'packer' ? packerView() : S.tab === 'carrier' ? carrierView() : prioView());
     if (PHONE && S.tab === 'prio' && d) { $foot.innerHTML = prioFoot(); $foot.hidden = false; }
   }
   function kpi(k, v, s, cls) { return '<div class="kpi' + (cls ? ' ' + cls : '') + '"><div class="k">' + esc(k) + '</div><div class="v">' + v + '</div><div class="s">' + (s || '&nbsp;') + '</div></div>'; }
@@ -882,14 +957,14 @@
     var pickers = {}, list = changes(), sel = list.filter(isSel), groups = groupsOf(list), trial = trialPrio();
     aw.forEach(function (x) { if (x.picker) pickers[x.picker] = 1; });
     var one = function (x) { return x.skus <= S.rules.singleSkuMax; };
-    var ov = stratOn() === 'overdue', held = heldFam(), free = el.filter(function (x) { return !isHeld(x.carrier); });
-    var topLow = free.filter(function (x) { return (ov || one(x)) && x.over && x.cur !== 'VERY_URGENT'; }).length, singleLow = free.filter(function (x) { return (ov ? x.due : one(x) && !x.over) && RANK[x.cur] < RANK.URGENT; }).length;
+    var ov = stratOn() === 'overdue', ag = stratOn() === 'age', held = heldFam(), free = el.filter(function (x) { return !isHeld(x.carrier); });
+    var topLow = ag ? free.filter(function (x) { return ageRank(x) === 0 && x.cur !== 'VERY_URGENT'; }).length : free.filter(function (x) { return (ov || one(x)) && x.over && x.cur !== 'VERY_URGENT'; }).length, singleLow = ag ? el.filter(function (x) { return x.first; }).length : free.filter(function (x) { return (ov ? x.due : one(x) && !x.over) && RANK[x.cur] < RANK.URGENT; }).length;
     var heldHigh = held ? el.filter(function (x) { return isHeld(x.carrier) && x.cur !== 'TRIVIAL'; }).length : 0;
     var last = S.log.filter(function (e) { return e.type === 'prio' || e.type === 'undo'; })[0];
     var h = '<div class="kpis">' +
       kpi(t('await'), fmt(aw.length) + ' ' + esc(t('tasks')), fmt(sum(aw)) + ' ' + esc(t('orders')) + ' · ' + Object.keys(pickers).length + ' ' + esc(t('pickers'))) +
       kpi(t('unassigned'), fmt(un.length) + ' ' + esc(t('tasks')), fmt(sum(un)) + ' ' + esc(t('orders'))) +
-      kpi(t(ov ? 'mustFirstO' : 'mustFirst'), fmt(topLow) + ' ' + esc(t('tasks')), (held ? esc(t('holdLow', held)) + ' ' + fmt(heldHigh) : esc(t(ov ? 'dueLow' : 'singleLow')) + ' ' + fmt(singleLow)) + ' ' + esc(t('tasks')), topLow ? 'bad' : '') +
+      kpi(t(ag ? 'ageTop' : ov ? 'mustFirstO' : 'mustFirst'), fmt(topLow) + ' ' + esc(t('tasks')), (held ? esc(t('holdLow', held)) + ' ' + fmt(heldHigh) : ag ? esc(t('ageRead')) + ' ' + fmt(singleLow) + ' / ' + fmt(el.length) : esc(t(ov ? 'dueLow' : 'singleLow')) + ' ' + fmt(singleLow)) + ' ' + esc(t('tasks')), topLow ? 'bad' : '') +
       kpi(t('toChange'), fmt(list.length) + ' ' + esc(t('tasks')), esc(t('restOk')) + ' ' + fmt(el.length - list.length), 'act') + '</div>';
     if (PHONE) return h + prioPhone(el, list, sel, groups, trial);
     h += '<div class="card"><div class="rule"><b>' + esc(t('strat')) + '</b>' + stratSwitch() + ruleLines().map(function (r) { return '<i>' + chip(r[0]) + ' ' + esc(r[1]) + '</i>'; }).join('') +
@@ -907,6 +982,7 @@
       h += '</div>';
     });
     var rest = el.filter(function (x) { return !list.some(function (c) { return c.task === x; }); });
+    if (stratOn() === 'age') rest.sort(byFirst);
     h += '<div class="card"><div class="ch"><span class="grp" data-act="rest"><span class="tw">' + (S.showRest ? '▾' : '▸') + '</span><b>' + esc(t('noChange')) + '</b> <span class="cnt">' + rest.length + ' ' + esc(t('tasks')) + '</span></span></div>' +
       (S.showRest ? '<div class="scroll"><table>' + prioHead(false) + rest.slice(0, 300).map(function (x) { return prioRow(x, null, false); }).join('') + '</table></div>' : '') + '</div>';
     return h;
@@ -925,17 +1001,30 @@
   function holdBar() { return heldFam() ? '<div class="hold">' + esc(tf('holdBar')) + '</div>' : ''; }
   function baseLines() {
     var n = S.rules.singleSkuMax, hot = S.rules.hotLines.join(' / ');
+    if (stratOn() === 'age') {
+      var d = (S.prio && S.prio.age && S.prio.age.dates) || [];
+      return [['VERY_URGENT', t('ra1') + (d[0] ? ' ' + d[0].slice(5) : '')], ['URGENT', t('ra2') + (d[1] ? ' ' + d[1].slice(5) : '')], ['NORMAL', t('ra3') + (d[2] ? ' ' + d[2].slice(5) : '')],
+        ['TRIVIAL', t('ra4') + (d[3] ? ' ' + d[3].slice(5) + (d.length > 4 ? ' → ' + d[d.length - 1].slice(5) : '') : '')]];
+    }
     if (stratOn() === 'overdue') return [['VERY_URGENT', t('ro1')], ['URGENT', t('ro2')], ['NORMAL', t('ro3', n) + ' ' + hot], ['TRIVIAL', t('rule4')]];
     var third = S.rules.thirdFirst ? 'NORMAL' : 'TRIVIAL', fourth = S.rules.thirdFirst ? 'TRIVIAL' : 'NORMAL';
     return [['VERY_URGENT', t('rule1', n)], ['URGENT', t('rule2', n)], [third, t('rule3') + ' ' + hot], [fourth, t('rule4')]];
   }
   function stratSwitch() {
-    return '<span class="sw">' + [['efficiency', 'stEff'], ['overdue', 'stOver']].map(function (o) {
+    return '<span class="sw">' + [['efficiency', 'stEff'], ['overdue', 'stOver'], ['age', PHONE ? 'stAgeS' : 'stAge']].map(function (o) {
       return '<button data-act="strat" data-id="' + o[0] + '"' + (stratOn() === o[0] ? ' class="on"' : '') + '>' + esc(t(o[1])) + '</button>';
     }).join('') + '</span>';
   }
   /* Under the rule bar: which WMS option "due today" was taken from, or why that level is empty. */
+  function ageNote() {
+    var a = S.prio && S.prio.age;
+    if (!a) return '';
+    if (a.bad) return '<div class="rnote bad">' + esc(t('ageBad')) + '</div>';
+    return '<div class="rnote">' + esc(t('ageVia')) + '</div>' + (a.fail ? '<div class="rnote bad">' + esc(t('ageFail', a.fail)) + '</div>' : '');
+  }
+  function ageChip(x) { return stratOn() === 'age' && x.first ? '<span class="why age">' + esc(firstText(x)) + '</span>' : ''; }
   function dueNote() {
+    if (stratOn() === 'age') return ageNote();
     var p = S.prio, dl = p && p.dl;
     if (stratOn() !== 'overdue' || !dl) return '';
     function warn(m) { return '<div class="rnote bad">' + esc(m) + '</div>'; }
@@ -948,7 +1037,7 @@
   function prioItem(x, c, off) {
     var body = '<div class="m"><div class="l1"><span class="code">' + esc(x.code) + '</span><span class="grow"></span><span class="cnt">' + x.orders + ' ' + esc(t('orders')) + ' · ' + x.skus + ' SKU</span></div>' +
       '<div class="l2">' + dot(carrierColor(x.carrier)) + esc(x.carrier + ' / ' + x.line) + (x.zone ? ' · ' + esc(x.zone) : '') + (x.picker ? ' · ' + esc(x.picker) : '') + '</div>' +
-      '<div class="chg">' + chip(x.cur) + (c ? '<span class="arrow">→</span>' + chip(c.to) + c.why.map(function (w) { return '<span class="why ' + w[0] + '">' + esc(w[1]) + '</span>'; }).join('') : '') + '</div></div>';
+      '<div class="chg">' + chip(x.cur) + (c ? '<span class="arrow">→</span>' + chip(c.to) + c.why.map(function (w) { return '<span class="why ' + w[0] + '">' + esc(w[1]) + '</span>'; }).join('') : ageChip(x)) + '</div></div>';
     return c ? '<label class="it' + (off ? ' off' : '') + '"><input type="checkbox" data-bind="row" data-id="' + esc(x.id) + '"' + (isSel(c) ? ' checked' : '') + (off ? ' disabled' : '') + '>' + body + '</label>' : '<div class="it">' + body + '</div>';
   }
   function moreBtn(key, n) { return n > MORE ? '<div class="more" data-act="more" data-id="' + key + '">' + esc(S.more[key] ? t('showLess') : t('showMore', n - MORE)) + '</div>' : ''; }
@@ -966,6 +1055,7 @@
         (open ? rows.map(function (c) { return prioItem(c.task, c, g.down && !S.rules.includeDown); }).join('') + moreBtn(g.key, g.rows.length) : '') + '</div>';
     });
     var rest = el.filter(function (x) { return !list.some(function (c) { return c.task === x; }); });
+    if (stratOn() === 'age') rest.sort(byFirst);
     h += '<div class="card"><div class="gh"><span class="grp" data-act="rest"><span class="tw">' + (S.showRest ? '▾' : '▸') + '</span><b>' + esc(t('noChange')) + '</b> <span class="cnt">' + rest.length + ' ' + esc(t('tasks')) + '</span></span></div>' +
       (S.showRest ? rest.slice(0, S.more.rest ? 300 : MORE).map(function (x) { return prioItem(x, null, false); }).join('') + moreBtn('rest', Math.min(rest.length, 300)) : '') + '</div>';
     return h;
@@ -984,7 +1074,7 @@
     return '<tr' + (off ? ' class="off"' : '') + '>' + (c ? '<td><input type="checkbox" data-bind="row" data-id="' + esc(x.id) + '"' + (isSel(c) ? ' checked' : '') + (off ? ' disabled' : '') + '></td>' : '') +
       '<td class="b">' + esc(x.code) + '</td><td class="dim">' + esc(x.wave.replace(/^.*-(\d+-\d+)$/, '$1')) + '</td><td>' + dot(carrierColor(x.carrier)) + esc(x.carrier + ' / ' + x.line) + '</td><td class="num b">' + x.orders + '</td><td class="num">' + x.skus +
       '</td><td class="num">' + density(x).toFixed(1) + '</td><td>' + esc(x.zone) + '</td><td>' + esc(x.level) + '</td><td>' + esc(x.statusLabel) + '</td><td>' + esc(x.picker || '—') + '</td><td>' + chip(x.cur) + (c ? '<span class="arrow">→</span>' + chip(c.to) : '') +
-      '</td><td>' + (c ? c.why.map(function (w) { return '<span class="why ' + w[0] + '">' + esc(w[1]) + '</span>'; }).join('') : '') + '</td></tr>';
+      '</td><td>' + (c ? c.why.map(function (w) { return '<span class="why ' + w[0] + '">' + esc(w[1]) + '</span>'; }).join('') : ageChip(x)) + '</td></tr>';
   }
 
   function waveView() {
@@ -1522,9 +1612,9 @@
     }
     else if (act === 'strat') {
       if (S.busy || S.loading || id === stratOn()) return;
-      S.rules.strategy = id === 'efficiency' ? 'efficiency' : 'overdue'; savePrefs(); S.unsel = {}; S.notice = '';
+      S.rules.strategy = id === 'efficiency' || id === 'age' ? id : 'overdue'; savePrefs(); S.unsel = {}; S.notice = '';
       /* "Overdue first" needs the due-today marks; they are missing when the data was read under the other strategy */
-      if (stratOn() === 'overdue' && S.prio && !S.prio.dl) refresh(); else render();
+      if ((stratOn() === 'overdue' && S.prio && !S.prio.dl) || (stratOn() === 'age' && S.prio && !S.prio.age)) refresh(); else render();
     }
     else if (act === 'rules') { if (!S.busy) openDlg(rulesDlg()); }
     else if (act === 'rules-save') saveRules();
@@ -2132,7 +2222,7 @@
       '.sw{display:inline-flex;border:1px solid #d0d5dd;border-radius:8px;overflow:hidden}.sw button{border:0;background:#fff;padding:5px 12px;font:inherit;font-size:12px;color:#475467;cursor:pointer;white-space:nowrap}.sw button+button{border-left:1px solid #d0d5dd}.sw button.on{background:#2f6bff;color:#fff;font-weight:600}',
       '.rule.fc{padding-top:0}.rule.fc.top{padding-top:10px}.ph .swrow.top{padding-top:10px}.sw button.on.warn{background:#b54708}.hold{margin:0 16px 10px;padding:8px 12px;border-radius:8px;background:#fffaeb;border:1px solid #fedf89;color:#93370d;font-size:12px;font-weight:600}.why.hold{background:#fffaeb;color:#93370d}.why.go{background:#ecfdf3;color:#067647}tr.held td{color:#98a2b3}tr.held td .why{color:#93370d}',
       '.ph .swl{font-size:12px;color:#667085;padding:0 0 4px}.ph .hold{margin:0 12px 10px;font-size:13px}.ph .row.held .chips,.ph .row.held .big{opacity:.5}',
-      '.rnote{padding:0 16px 10px;font-size:12px;color:#667085}.rnote.bad{color:#b42318;font-weight:600}.why.due{background:#fffaeb;color:#b54708}.duec{color:#b54708}',
+      '.rnote{padding:0 16px 10px;font-size:12px;color:#667085}.rnote.bad{color:#b42318;font-weight:600}.why.due{background:#fffaeb;color:#b54708}.why.age{background:#eef4ff;color:#3538cd}.duec{color:#b54708}',
       '.ph .swrow{padding:0 12px 10px}.ph .sw{display:flex}.ph .sw button{flex:1;padding:9px 10px;font-size:14px}.ph .rnote{padding:0 12px 10px;font-size:12px}',
       '.trial{margin:0 16px 10px;padding:8px 12px;border-radius:8px;background:#fffaeb;border:1px solid #fedf89;color:#93370d;font-size:12px}',
       '.bar{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:12px 16px;border-top:1px solid #f0f2f5}',
