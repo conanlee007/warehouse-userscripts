@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lecangs WMS 2C Outbound Assistant
 // @namespace    lecangs.wms.outbound-assistant
-// @version      1.11.2
+// @version      1.12.0
 // @description  View-only: Large Parcel 2C dashboard (stages, completion, hourly work), suggested picking-task priorities and waves, load per picker and per carrier. It only reads; it never changes WMS.
 // @homepageURL  https://github.com/conanlee007/warehouse-userscripts
 // @updateURL    https://raw.githubusercontent.com/conanlee007/warehouse-userscripts/main/wms-2c-outbound-assistant.user.js
@@ -129,7 +129,7 @@
       sHot: 'HOT 线路（逗号分隔）', sSingle: 'SKU 不超过几个算"单 SKU 拣货单"', sThird: '剩下的超时单和 HOT 单排在其他单前面（设为 Normal，其他单设为 Low）。不勾则反过来', sQty: '汇波的 Products QTY 门槛（从大到小，逗号分隔）', sSplit: '要分 C / NC 汇波的线路（写成"快递 / 线路"，逗号分隔）', save: '保存', reset: '恢复默认',
       busy: '正在处理，请稍候',
       tabPicker: '拣货员', tabCarrier: '快递投入', people: '人', pickersToday: '今天在拣货的人', withWork: '名下还有待拣或在拣的', doneToday: '今天已完成', visits: '次储位', ran: '跑了', toRun: '还要跑',
-      sortTip: '点一下按这一列排序，再点一次反过来', copy: '复制', copied: '已复制', copyFail: '没复制成', assignedLeft: '已分配、还没拣完', notAssigned: '还没分配给人', eachPicker: '每个拣货员', pickerSub: '点列头排序，再点一次反过来 · 点一行看他名下的拣货单（没拣完的和今天已完成的） · 人名可以选中复制', cStart: '开始', cEnd: '结束', cUsed: '耗时', uMin: '分钟', uHr: '小时', soFar: '已 {n}', soFarTip: '还在拣：从开始到现在', doneSec: '今天已完成（{n} 张，最近完成的在前）', cFirst: '开始时间', sinceTip: '今天第一张拣货单的开始时间', sinceNote: '开始时间 = 他今天第一张拣货单的开始时间。', awayHead: '不在现场（空闲超过 {n} 小时）', awayHold: '名下还有没拣的', awayN: '不在现场', awayNote: '空闲超过 {n} 小时的人视为已不在现场，单独列在下面一组，组内自己排序，不和上面的人混排。', cLast: '最后结束', cIdle: '空闲', idlePk: '拣货中', lastTip: '他今天最后一张完成的拣货单的结束时间', idleTip: '距离他最后一张拣货单结束过去了多久；有单正在拣时不算', idleNote: '空闲 = 距离他最后一张拣货单结束过去了多久，只在他名下没有正在拣的单时计算，休息和吃饭也算在内。', other: '其他',
+      sortTip: '点一下按这一列排序，再点一次反过来', copy: '复制', copied: '已复制', copyFail: '没复制成', assignedLeft: '已分配、还没拣完', notAssigned: '还没分配给人', eachPicker: '每个拣货员', pickerSub: '点列头排序，再点一次反过来 · 点一行看他名下的拣货单（没拣完的和今天已完成的） · 人名可以选中复制', cStart: '开始', cEnd: '结束', cUsed: '耗时', uMin: '分钟', uHr: '小时', soFar: '已 {n}', soFarTip: '还在拣：从开始到现在', doneSec: '今天已完成（{n} 张，最近完成的在前）', cFirst: '开始时间', sinceTip: '今天第一张拣货单的开始时间', sinceNote: '开始时间 = 他今天第一张拣货单的开始时间。', awayHead: '不在现场（空闲超过 {n} 小时）', awayHold: '名下还有没拣的', awayN: '不在现场', awayNote: '空闲超过 {n} 小时的人视为已不在现场，单独列在下面一组，组内自己排序，不和上面的人混排。', cLast: '最后结束', cIdle: '空闲', cScore: '评分', cStdAct: '标准 / 实际分钟', cStd: '标准', whScore: '全仓评分 {n}', scoreTip: '评分 = 已完成拣货单的标准分钟合计 ÷ 实际拣货分钟合计 × 100。100 = 正常速度；灰色 = 完成不足 10 张', stdTip: '这张单按它的 SKU 数、巷道数、订单数、储位层级应该用的分钟数', scoreNote: '评分 = 标准分钟 ÷ 实际拣货分钟 × 100，只算已完成的单。每张单的标准分钟 = 1.8 + 1.9 × SKU 数 + 0.65 × 巷道数 + 0.16 × 订单数，低位储位 +1.5，高位 +0.4（按 GAE 11-28 至 12-05 的 8083 张已完成单算出，那 8 天的平均速度 = 100）。单张超过 60 分钟按 60 算；完成不足 10 张的评分显示为灰色。', idlePk: '拣货中', lastTip: '他今天最后一张完成的拣货单的结束时间', idleTip: '距离他最后一张拣货单结束过去了多久；有单正在拣时不算', idleNote: '空闲 = 距离他最后一张拣货单结束过去了多久，只在他名下没有正在拣的单时计算，休息和吃饭也算在内。', other: '其他',
       cClaimed: '今天领取', byCarrier: '按快递分（拣货单）', cDone: '今天已完成', cPicking: '正在拣', cLeft: '后面还有', cVisits: '跑储位次数', cRan: '已跑', cToRun: '还要跑', unassignedRow: '未分配（还没给人）', subtotalRow: '小计（{n} 个拣货员）', totalRow: '合计（小计 + 未分配）',
       visitNote: '跑储位次数：一张拣货单要去几个储位就算几次；不同拣货单去同一个储位，每张各算一次。只去一个储位的拣货单直接算 1 次，其余的逐张读明细，每张只读一次、存在这台电脑上。',
       visitLoading: '正在读取储位明细', visitFail: '有 {n} 张拣货单的储位明细没读到，次数里没算它们', doneNote: '今天已完成 = 今天拣完的拣货单，不管哪天创建（往前看 7 天）。', oldN: '其中 {n} 张是前几天创建的。', oldReading: '正在读取前几天创建的单', oldFail: '前几天创建的单有 {n} 次没读到，“今天已完成”可能偏少；下次读取会再试',
@@ -177,7 +177,7 @@
       sHot: 'HOT lines (comma separated)', sSingle: 'A task counts as single-SKU up to this many SKUs', sThird: 'Remaining overdue and HOT tasks go before the others (Normal, the others Low). Untick for the reverse', sQty: 'Products QTY thresholds for waves (largest first, comma separated)', sSplit: 'Lines waved separately for C and NC (as "Carrier / Line", comma separated)', save: 'Save', reset: 'Defaults',
       busy: 'Working, please wait',
       tabPicker: 'Pickers', tabCarrier: 'Carrier staffing', people: 'people', pickersToday: 'Pickers today', withWork: 'still have tasks waiting or in progress', doneToday: 'Done today', visits: 'location visits', ran: 'made', toRun: 'still to make',
-      sortTip: 'Click to sort by this column, click again to reverse', copy: 'Copy', copied: 'Copied', copyFail: 'Not copied', assignedLeft: 'Assigned, not finished', notAssigned: 'Not assigned to anyone', eachPicker: 'Each picker', pickerSub: 'click a column header to sort, click again to reverse · click a row for his tasks (open and done today) · names can be selected and copied', cStart: 'Start', cEnd: 'End', cUsed: 'Time used', uMin: 'min', uHr: 'h', soFar: '{n} so far', soFarTip: 'Still picking: from start until now', doneSec: 'Done today ({n}, latest first)', cFirst: 'Start time', sinceTip: 'Start time of his first pick task today', sinceNote: 'Start time = start of his first pick task today.', awayHead: 'Not on site (idle over {n} h)', awayHold: 'still holding', awayN: 'not on site', awayNote: 'A picker idle for more than {n} h is taken as no longer on site: he is listed in a group of his own at the bottom, sorted within that group only.', cLast: 'Last finished', cIdle: 'Idle', idlePk: 'Picking', lastTip: 'End time of the pick task he finished last today', idleTip: 'Time since his last pick task ended; not counted while one of his tasks is in picking', idleNote: 'Idle = time since his last pick task ended, counted only while none of his tasks is in picking; breaks and lunch are included.', other: 'other',
+      sortTip: 'Click to sort by this column, click again to reverse', copy: 'Copy', copied: 'Copied', copyFail: 'Not copied', assignedLeft: 'Assigned, not finished', notAssigned: 'Not assigned to anyone', eachPicker: 'Each picker', pickerSub: 'click a column header to sort, click again to reverse · click a row for his tasks (open and done today) · names can be selected and copied', cStart: 'Start', cEnd: 'End', cUsed: 'Time used', uMin: 'min', uHr: 'h', soFar: '{n} so far', soFarTip: 'Still picking: from start until now', doneSec: 'Done today ({n}, latest first)', cFirst: 'Start time', sinceTip: 'Start time of his first pick task today', sinceNote: 'Start time = start of his first pick task today.', awayHead: 'Not on site (idle over {n} h)', awayHold: 'still holding', awayN: 'not on site', awayNote: 'A picker idle for more than {n} h is taken as no longer on site: he is listed in a group of his own at the bottom, sorted within that group only.', cLast: 'Last finished', cIdle: 'Idle', cScore: 'Score', cStdAct: 'Std / actual min', cStd: 'Std', whScore: 'warehouse score {n}', scoreTip: 'Score = standard minutes of the finished tasks ÷ minutes actually taken × 100. 100 = normal pace; grey = fewer than 10 finished tasks', stdTip: 'Minutes this task should take for its SKUs, aisles, orders and location level', scoreNote: 'Score = standard minutes ÷ actual picking minutes × 100, finished tasks only. Standard minutes of a task = 1.8 + 1.9 × SKUs + 0.65 × aisles + 0.16 × orders, +1.5 at low level, +0.4 at high level (fitted on 8,083 finished GAE tasks of 11-28 to 12-05; the average pace of those days = 100). A task over 60 min counts as 60; a score from fewer than 10 finished tasks is shown in grey.', idlePk: 'Picking', lastTip: 'End time of the pick task he finished last today', idleTip: 'Time since his last pick task ended; not counted while one of his tasks is in picking', idleNote: 'Idle = time since his last pick task ended, counted only while none of his tasks is in picking; breaks and lunch are included.', other: 'other',
       cClaimed: 'Taken today', byCarrier: 'By carrier (tasks)', cDone: 'Done today', cPicking: 'Picking', cLeft: 'Still to pick', cVisits: 'Location visits', cRan: 'made', cToRun: 'to make', unassignedRow: 'Unassigned (no picker yet)', subtotalRow: 'Subtotal ({n} pickers)', totalRow: 'Total (subtotal + unassigned)',
       visitNote: 'Location visits: a task counts one visit per location it goes to; two tasks going to the same location count once each. Single-location tasks count 1; for the others the detail is read once per task and kept on this computer.',
       visitLoading: 'Reading pick details', visitFail: 'the locations of {n} tasks could not be read and are not counted', doneNote: 'Done today = tasks finished today, whatever day they were created (up to 7 days back).', oldN: '{n} of them were created on earlier days.', oldReading: 'Reading tasks created on earlier days', oldFail: '{n} reads of tasks created on earlier days failed: “Done today” may be short; it is tried again at the next read',
@@ -315,7 +315,7 @@
     var cur = String(x.priorityLabel || 'NORMAL').trim();
     return {
       id: String(x.id), code: x.code || '', wave: x.sourceCode || '', status: x.taskStatus, statusLabel: x.taskStatusLabel || x.taskStatus,
-      orders: +x.orderNum || 0, skus: +x.itemClassNum || 0, carrier: x.wmsCarrierName || '', line: x.wmsLineName || '', cnc: cncOf(x), zone: x.warehouseAreaCodes || '', level: x.locationTypeLabel || '',
+      orders: +x.orderNum || 0, skus: +x.itemClassNum || 0, carrier: x.wmsCarrierName || '', line: x.wmsLineName || '', cnc: cncOf(x), zone: x.warehouseAreaCodes || '', level: x.locationTypeLabel || '', lt: /LOW/i.test(x.locationType || x.locationTypeLabel || '') ? 'L' : /HIGH/i.test(x.locationType || x.locationTypeLabel || '') ? 'H' : '', aisles: x.aisleCodes ? String(x.aisleCodes).split(',').length : 0,
       picker: (x.assignee && x.assignee.username) || '', worker: (x.worker && x.worker.username) || '', single: x.category === 'SINGLE_LOCATION', created: x.createTime || codeDay(x.code), start: x.startPickTime || x._startPickTime || '', end: x.endPickTime || x._endPickTime || '',
       over: /^(yes|是|s[ií])$/i.test(String(x.overtimeStrLabel || '').trim()), due: false, cur: RANK[cur] == null ? 'NORMAL' : cur,
       eligible: !x.agvType && (!x.pickTaskType || x.pickTaskType === 'NORMAL')     // WMS itself leaves AGV and urgent picking tasks out of Adjust priority
@@ -670,7 +670,7 @@
      read(range, status) -> all rows, norm(row). Resolves to { rows: finished today, fail: reads that failed }. */
   function doneEarlier(kind, wh, day, statuses, io, ask, openDays) {
     if (!OLD) OLD = readJson(OLD_KEY, {});
-    var key = wh.id + '|' + day, c = OLD[kind] && OLD[kind].key === key ? OLD[kind] : (OLD[kind] = { key: key, days: {} });
+    var key = wh.id + '|' + day, c = OLD[kind] && OLD[kind].key === key && OLD[kind].v === 2 ? OLD[kind] : (OLD[kind] = { key: key, v: 2, days: {} });   // v 2: rows carry aisles and level (v1.12.0)
     var st = { todo: 0, done: 0, fail: 0 }, jobs = [], dirty = false, days = [];
     function endsToday(x) { var e = tm(x.end); return !!e && e.d === day; }
     for (var i = 1; i <= OLD_DAYS; i++) days.push(shiftDate(day, -i));
@@ -1293,26 +1293,50 @@
   function openOrder(a, b) {
     return (b.kind === 'pk') - (a.kind === 'pk') || RANK[b.cur] - RANK[a.cur] || String(a.code).localeCompare(String(b.code), undefined, { numeric: true });
   }
+  /* Picker score (v1.12.0, 2026-12-05). Orders per hour is not fair: a task of one SKU with many pieces is quick, a task of many SKUs
+     is slow. So each finished task gets standard minutes from what it contains, and a picker's score is
+       standard minutes of his finished tasks / minutes he actually took x 100.
+     The numbers are a least-squares fit on 8,083 finished picking tasks of GAE (created 2026-11-28 to 12-05, 60 pickers), scaled so
+     that all of them together score 100: orders alone explained 12 % of the time taken, with SKUs, aisles and location level
+     about 50 %. Locations are not in it: they nearly equal the SKU count (correlation 0.94 on 90 tasks) and would cost one
+     request per task. A task longer than STD.cap minutes counts as STD.cap (a break inside a task; about 1 % of tasks).
+     Fixed numbers, not refitted per day: single days gave unstable values (1.5 to 3.5 minutes per SKU). Other warehouses use
+     the same numbers until they are fitted for them. */
+  var STD = { base: 1.8, sku: 1.9, aisle: 0.65, order: 0.16, low: 1.5, high: 0.4, cap: 60, few: 10 };
+  function stdMin(x) { return Math.max(0.5, STD.base + STD.sku * (x.skus || 0) + STD.aisle * (x.aisles || 0) + STD.order * (x.orders || 0) + (x.lt === 'L' ? STD.low : x.lt === 'H' ? STD.high : 0)); }
+  /* Standard and actual minutes of a finished task; null when its times are not known (a task only noticed as finished). */
+  function scoreOf(x) {
+    if (x.kind !== 'dn' || x.guess) return null;
+    var a = tm(x.start), b = tm(x.end);
+    return a && b && b.ms > a.ms ? { std: stdMin(x), act: Math.min((b.ms - a.ms) / 60000, STD.cap) } : null;
+  }
+  function scoreSet(o) { o.score = o.scN && o.act > 0 ? Math.round(o.std / o.act * 100) : null; return o; }
+  function scoreCls(o) { return o.scN < STD.few ? ' few' : o.score >= 110 ? ' hi' : o.score < 85 ? ' lo' : ''; }
+  function scoreTds(o) {
+    var none = '<span class="dim">·</span>';
+    return '<td class="num sc' + (o.score == null ? '' : scoreCls(o)) + '" title="' + esc(t('scoreTip')) + '">' + (o.score == null ? none : '<b>' + o.score + '</b>') + '</td><td class="num mins">' + (o.score == null ? none : fmt(Math.round(o.std)) + ' / ' + fmt(Math.round(o.act))) + '</td>';
+  }
   function pickerView() {
     var tasks = S.people.tasks, v = S.visit || { todo: 0, done: 0, fail: 0 }, day = nowIn(S.wh ? S.wh.tz : 'America/New_York').date, by = {}, un = { name: '', split: [0, 0, 0], left: 0, leftOrders: 0, toRun: 0 };
     tasks.forEach(function (x) {
       var k = carrierKind(x.carrier), n = visitsOf(x);
       if (x.kind === 'un') { un.split[k]++; un.left++; un.leftOrders += x.orders; un.toRun += n; return; }
-      var name = x.who || '?', p = by[name] || (by[name] = { name: name, split: [0, 0, 0], total: 0, done: 0, doneOrders: 0, picking: 0, pickingOrders: 0, left: 0, leftOrders: 0, ran: 0, toRun: 0, open: [], fin: [], first: null, last: null, lastGuess: false, idle: -2 });
+      var name = x.who || '?', p = by[name] || (by[name] = { name: name, split: [0, 0, 0], total: 0, done: 0, doneOrders: 0, picking: 0, pickingOrders: 0, left: 0, leftOrders: 0, ran: 0, toRun: 0, open: [], fin: [], first: null, last: null, lastGuess: false, idle: -2, std: 0, act: 0, scN: 0, score: null });
       p.split[k]++; p.total++;
       var s0 = tm(x.start); if (s0 && s0.d === day && (!p.first || s0.key < p.first.key)) p.first = s0;   // first pick started today
       if (x.kind === 'dn') {
         p.done++; p.doneOrders += x.orders; p.ran += n; p.fin.push(x);
+        var sm = scoreOf(x); if (sm) { p.std += sm.std; p.act += sm.act; p.scN++; }
         var e0 = x.guess ? tm(x.goneAt) : tm(x.end);
         if (e0 && (!p.last || e0.key > p.last.key)) { p.last = e0; p.lastGuess = !!x.guess; }
       }
       else { if (x.kind === 'pk') { p.picking++; p.pickingOrders += x.orders; } else { p.left++; p.leftOrders += x.orders; } p.toRun += n; p.open.push(x); }
     });
     var nowW = tm(Date.now());
-    Object.keys(by).forEach(function (k) { var p = by[k]; p.idle = p.picking ? -1 : p.last ? Math.max(0, Math.round((nowW.ms - p.last.ms) / 60000)) : -2; });
+    Object.keys(by).forEach(function (k) { var p = by[k]; p.idle = p.picking ? -1 : p.last ? Math.max(0, Math.round((nowW.ms - p.last.ms) / 60000)) : -2; scoreSet(p); });
     /* Column sort: click a header to sort by it, click again to reverse. The unassigned row always stays last. */
     var GET = {
-      name: function (p) { return p.name.toLowerCase(); }, total: function (p) { return p.total; }, first: function (p) { return p.first ? p.first.key : '9999'; },
+      name: function (p) { return p.name.toLowerCase(); }, score: function (p) { return p.score == null ? -1 : p.score; }, total: function (p) { return p.total; }, first: function (p) { return p.first ? p.first.key : '9999'; },
       last: function (p) { return p.last ? p.last.key : ''; }, idle: function (p) { return p.idle; },
       fedex: function (p) { return p.split[0]; }, ups: function (p) { return p.split[1]; }, other: function (p) { return p.split[2]; },
       done: function (p) { return p.done; }, doneOrders: function (p) { return p.doneOrders; }, picking: function (p) { return p.picking; }, pickingOrders: function (p) { return p.pickingOrders; },
@@ -1329,12 +1353,13 @@
     function sth(key, label, cls, more) { return '<th class="' + (cls ? cls + ' ' : '') + sc(key) + '"' + (more || '') + sa(key) + '>' + esc(label) + ar(key) + '</th>'; }
     function ssp(key, label) { return '<span class="' + sc(key) + '"' + sa(key) + '>' + esc(label) + ar(key) + '</span>'; }
     function sum(f) { return list.reduce(function (a, p) { return a + f(p); }, 0); }
+    var whAll = scoreSet({ std: sum(function (p) { return p.std; }), act: sum(function (p) { return p.act; }), scN: sum(function (p) { return p.scN; }) });
     var busyN = list.filter(function (p) { return p.left + p.picking > 0; }).length, nowN = list.filter(function (p) { return p.picking > 0; }).length;
     var away = list.filter(function (p) { return p.idle > AWAY_MIN; }), here = list.filter(function (p) { return !(p.idle > AWAY_MIN); });
     var awayT = away.reduce(function (a, p) { return a + p.left; }, 0), awayO = away.reduce(function (a, p) { return a + p.leftOrders; }, 0);
     var awayHead = esc(t('awayHead', AWAY_MIN / 60)) + ' · ' + away.length + ' ' + esc(t('people')) + (awayT ? ' · <span class="hold2">' + esc(t('awayHold')) + ' ' + fmt(awayT) + ' ' + esc(t('tasks')) + ' / ' + fmt(awayO) + ' ' + esc(t('orders')) + '</span>' : '');
     var h = '<div class="kpis">' + kpi(t('pickersToday'), list.length + ' ' + esc(t('people')), '<b>' + esc(t('pickingNow')) + ' ' + nowN + ' ' + esc(t('people')) + '</b> · ' + esc(t('withWork')) + ' ' + busyN + ' ' + esc(t('people')) + (away.length ? ' · ' + esc(t('awayN')) + ' ' + away.length + ' ' + esc(t('people')) : '')) +
-      kpi(t('doneToday'), fmt(sum(function (p) { return p.done; })) + ' ' + esc(t('tasks')), fmt(sum(function (p) { return p.doneOrders; })) + ' ' + esc(t('orders')) + ' · ' + esc(t('ran')) + ' ' + fmt(sum(function (p) { return p.ran; })) + ' ' + esc(t('visits'))) +
+      kpi(t('doneToday'), fmt(sum(function (p) { return p.done; })) + ' ' + esc(t('tasks')), fmt(sum(function (p) { return p.doneOrders; })) + ' ' + esc(t('orders')) + ' · ' + esc(t('ran')) + ' ' + fmt(sum(function (p) { return p.ran; })) + ' ' + esc(t('visits')) + (whAll.score == null ? '' : ' · <b>' + esc(t('whScore', whAll.score)) + '</b>')) +
       kpi(t('assignedLeft'), fmt(sum(function (p) { return p.left + p.picking; })) + ' ' + esc(t('tasks')), fmt(sum(function (p) { return p.leftOrders + p.pickingOrders; })) + ' ' + esc(t('orders')) + ' · ' + esc(t('toRun')) + ' ' + fmt(sum(function (p) { return p.toRun; })) + ' ' + esc(t('visits')), 'act') +
       kpi(t('notAssigned'), fmt(un.left) + ' ' + esc(t('tasks')), fmt(un.leftOrders) + ' ' + esc(t('orders')), un.left ? 'bad' : '') + '</div>';
     if (v.todo && v.done < v.todo) h += '<div class="msg info">' + esc(t('visitLoading')) + ' ' + v.done + ' / ' + v.todo + '…</div>';
@@ -1349,7 +1374,7 @@
     /* Column groups, left to right: picking, still to pick, done today, location visits, by carrier (order requested 2026-11-28). */
     function gh(key) { return '<th colspan="2" class="gl ctr">' + esc(t(key)) + '</th>'; }
     h += '<div class="card"><div class="ch"><b>' + esc(t('eachPicker')) + '</b><span class="cnt">' + esc(t('pickerSub')) + '</span><span class="grow"></span><span class="muted">' + dot('#6d28d9') + 'FedEx　' + dot('#9a6324') + 'UPS　' + dot('#98a2b3') + esc(t('other')) + '</span></div>' +
-      '<div class="scroll"><table><tr>' + sth('name', t('cPicker'), '', ' rowspan="2"') + sth('first', t('cFirst'), 'num', ' rowspan="2"') + sth('last', t('cLast'), 'num', ' rowspan="2"') + sth('idle', t('cIdle'), 'num', ' rowspan="2"') + sth('total', t('cClaimed'), 'num', ' rowspan="2"') + gh('cPicking') + gh('cLeft') + gh('cDone') + gh('cVisits') + gh('byCarrier') + '</tr>' +
+      '<div class="scroll"><table><tr>' + sth('name', t('cPicker'), '', ' rowspan="2"') + sth('score', t('cScore'), 'num', ' rowspan="2"') + '<th class="num" rowspan="2" title="' + esc(t('scoreTip')) + '">' + esc(t('cStdAct')) + '</th>' + sth('first', t('cFirst'), 'num', ' rowspan="2"') + sth('last', t('cLast'), 'num', ' rowspan="2"') + sth('idle', t('cIdle'), 'num', ' rowspan="2"') + sth('total', t('cClaimed'), 'num', ' rowspan="2"') + gh('cPicking') + gh('cLeft') + gh('cDone') + gh('cVisits') + gh('byCarrier') + '</tr>' +
       '<tr>' + sth('picking', t('cTask'), 'num gl') + sth('pickingOrders', t('cOrders'), 'num') + sth('left', t('cTask'), 'num gl') + sth('leftOrders', t('cOrders'), 'num') + sth('done', t('cTask'), 'num gl') + sth('doneOrders', t('cOrders'), 'num') +
       sth('ran', t('cRan'), 'num gl') + sth('toRun', t('cToRun'), 'num') + '<th class="gl">' + ssp('fedex', 'FedEx') + ' / ' + ssp('ups', 'UPS') + ' / ' + ssp('other', t('other')) + '</th><th></th></tr>';
     function z(n, b) { return n ? (b ? '<b>' + fmt(n) + '</b>' : fmt(n)) : '<span class="dim">·</span>'; }
@@ -1357,7 +1382,7 @@
     function subRow(x) {
       var fin = x.kind === 'dn', dim = '<span class="dim">·</span>';
       return '<tr' + (fin ? ' class="fin"' : '') + '><td class="b">' + esc(x.code) + '</td><td>' + dot(carrierColor(x.carrier)) + esc(x.carrier + ' / ' + x.line) + cncChip(x) + '</td><td' + (x.guess ? ' title="' + esc(t('justDoneTip')) + '"' : '') + '>' + esc(stLabel(x)) + '</td><td class="tm">' + (esc(tmText(x.start, day)) || dim) + '</td><td class="tm">' + (fin ? esc(tmText(x.end, day)) || dim : dim) +
-        '</td><td class="tm' + (fin ? '' : ' sofar') + '"' + (fin ? '' : ' title="' + esc(t('soFarTip')) + '"') + '>' + (esc(usedText(x)) || dim) + '</td><td class="num">' + x.orders + '</td><td class="num">' + x.skus + '</td><td class="num">' + (visitsOf(x) || '…') + '</td><td>' + esc(x.zone) + '</td><td>' + chip(x.cur) + (!fin && x.over ? ' <span class="why over">' + esc(t('overdue')) + '</span>' : '') + '</td></tr>';
+        '</td><td class="tm' + (fin ? '' : ' sofar') + '"' + (fin ? '' : ' title="' + esc(t('soFarTip')) + '"') + '>' + (esc(usedText(x)) || dim) + '</td><td class="num tm mins">' + (fin ? stdMin(x).toFixed(1) + ' ' + esc(t('uMin')) : dim) + '</td><td class="num">' + x.orders + '</td><td class="num">' + x.skus + '</td><td class="num">' + (visitsOf(x) || '…') + '</td><td>' + esc(x.zone) + '</td><td>' + chip(x.cur) + (!fin && x.over ? ' <span class="why over">' + esc(t('overdue')) + '</span>' : '') + '</td></tr>';
     }
     /* The task(s) a picker is picking now, shown under his row without opening it (requested 2026-12-02). */
     function nowLine(x) {
@@ -1367,15 +1392,15 @@
     }
     here.concat(away).forEach(function (p, i) {
       var open = S.openPicker === p.name, now = !open && p.picking > 0, off = i >= here.length;
-      if (off && i === here.length) h += '<tr class="awayh"><td colspan="15">' + awayHead + '</td></tr>';
-      h += '<tr class="click' + (now ? ' hasnow' : '') + (off ? ' away' : '') + '" data-act="picker-open" data-id="' + esc(p.name) + '"><td class="b"><span class="tw">' + (open ? '▾' : '▸') + '</span><span class="sel" data-act="none">' + esc(p.name) + '</span><button class="cp" data-act="copy" data-id="' + esc(p.name) + '">' + esc(t('copy')) + '</button></td><td class="num tm" title="' + esc(t('sinceTip')) + '">' + (p.first ? p.first.hm : '<span class="dim">·</span>') + '</td><td class="num tm" title="' + esc(t(p.lastGuess ? 'justDoneTip' : 'lastTip')) + '">' + (esc(pkLast(p, day)) || '<span class="dim">·</span>') +
+      if (off && i === here.length) h += '<tr class="awayh"><td colspan="17">' + awayHead + '</td></tr>';
+      h += '<tr class="click' + (now ? ' hasnow' : '') + (off ? ' away' : '') + '" data-act="picker-open" data-id="' + esc(p.name) + '"><td class="b"><span class="tw">' + (open ? '▾' : '▸') + '</span><span class="sel" data-act="none">' + esc(p.name) + '</span><button class="cp" data-act="copy" data-id="' + esc(p.name) + '">' + esc(t('copy')) + '</button></td>' + scoreTds(p) + '<td class="num tm" title="' + esc(t('sinceTip')) + '">' + (p.first ? p.first.hm : '<span class="dim">·</span>') + '</td><td class="num tm" title="' + esc(t(p.lastGuess ? 'justDoneTip' : 'lastTip')) + '">' + (esc(pkLast(p, day)) || '<span class="dim">·</span>') +
         '</td><td class="num tm" title="' + esc(t('idleTip')) + '">' + (p.idle >= 0 ? '<b>' + esc(pkIdle(p)) + '</b>' : p.idle === -1 ? '<span class="dim">' + esc(t('idlePk')) + '</span>' : '<span class="dim">·</span>') + '</td><td class="num b">' + p.total + '</td>' +
         '<td' + L + '>' + z(p.picking) + '</td><td class="num">' + z(p.pickingOrders) + '</td><td' + L + '>' + z(p.left, 1) + '</td><td class="num">' + z(p.leftOrders, 1) + '</td><td' + L + '>' + z(p.done) + '</td><td class="num">' + z(p.doneOrders) +
         '</td><td' + L + '>' + z(p.ran) + '</td><td class="num">' + z(p.toRun) + '</td><td class="gl">' + p.split.join(' / ') + '</td><td>' + seg(p.split) + '</td></tr>';
-      if (now) h += '<tr class="nowr" data-act="picker-open" data-id="' + esc(p.name) + '"><td colspan="15">' + p.open.filter(function (x) { return x.kind === 'pk'; }).sort(openOrder).map(nowLine).join('') + '</td></tr>';
-      if (open) h += '<tr><td colspan="15" class="sub"><table>' + '<tr><th>' + esc(t('cTask')) + '</th><th>' + esc(t('cLine')) + '</th><th>' + esc(t('cState')) + '</th><th>' + esc(t('cStart')) + '</th><th>' + esc(t('cEnd')) + '</th><th>' + esc(t('cUsed')) + '</th><th class="num">' + esc(t('cOrders')) + '</th><th class="num">' + esc(t('cSku')) + '</th><th class="num">' + esc(t('cVisits')) + '</th><th>' + esc(t('cZone')) + '</th><th></th></tr>' +
+      if (now) h += '<tr class="nowr" data-act="picker-open" data-id="' + esc(p.name) + '"><td colspan="17">' + p.open.filter(function (x) { return x.kind === 'pk'; }).sort(openOrder).map(nowLine).join('') + '</td></tr>';
+      if (open) h += '<tr><td colspan="17" class="sub"><table>' + '<tr><th>' + esc(t('cTask')) + '</th><th>' + esc(t('cLine')) + '</th><th>' + esc(t('cState')) + '</th><th>' + esc(t('cStart')) + '</th><th>' + esc(t('cEnd')) + '</th><th>' + esc(t('cUsed')) + '</th><th class="num" title="' + esc(t('stdTip')) + '">' + esc(t('cStd')) + '</th><th class="num">' + esc(t('cOrders')) + '</th><th class="num">' + esc(t('cSku')) + '</th><th class="num">' + esc(t('cVisits')) + '</th><th>' + esc(t('cZone')) + '</th><th></th></tr>' +
         p.open.sort(openOrder).map(subRow).join('') +
-        (p.fin.length ? '<tr class="sec"><td colspan="11">' + esc(t('doneSec', p.fin.length)) + '</td></tr>' + p.fin.sort(finOrder).map(subRow).join('') : '') + '</table></td></tr>';
+        (p.fin.length ? '<tr class="sec"><td colspan="12">' + esc(t('doneSec', p.fin.length)) + '</td></tr>' + p.fin.sort(finOrder).map(subRow).join('') : '') + '</table></td></tr>';
     });
     /* Footer: subtotal of the picker rows, then the unassigned row, then the total of the two (requested 2026-11-28). */
     var KEYS = ['total', 'picking', 'pickingOrders', 'left', 'leftOrders', 'done', 'doneOrders', 'ran', 'toRun'], st = { split: [0, 0, 0] }, gt = { split: [0, 0, 0] };
@@ -1383,18 +1408,18 @@
     [0, 1, 2].forEach(function (i) { st.split[i] = sum(function (p) { return p.split[i]; }); gt.split[i] = st.split[i] + un.split[i]; });
     if (PHONE) return hk + pickerPhone(list, un, st, gt, so, seg, day, { here: here, away: away, head: awayHead });
     function foot(label, o, cls) {
-      return '<tr class="sum' + (cls || '') + '"><td class="b">' + esc(label) + '</td><td></td><td></td><td></td><td class="num b">' + fmt(o.total) + '</td><td' + L + '>' + z(o.picking, 1) + '</td><td class="num">' + z(o.pickingOrders, 1) + '</td><td' + L + '>' + z(o.left, 1) + '</td><td class="num">' + z(o.leftOrders, 1) +
+      return '<tr class="sum' + (cls || '') + '"><td class="b">' + esc(label) + '</td>' + scoreTds(whAll) + '<td></td><td></td><td></td><td class="num b">' + fmt(o.total) + '</td><td' + L + '>' + z(o.picking, 1) + '</td><td class="num">' + z(o.pickingOrders, 1) + '</td><td' + L + '>' + z(o.left, 1) + '</td><td class="num">' + z(o.leftOrders, 1) +
         '</td><td' + L + '>' + z(o.done, 1) + '</td><td class="num">' + z(o.doneOrders, 1) + '</td><td' + L + '>' + z(o.ran, 1) + '</td><td class="num">' + z(o.toRun, 1) + '</td><td class="gl">' + o.split.map(fmt).join(' / ') + '</td><td>' + seg(o.split) + '</td></tr>';
     }
     h += foot(t('subtotalRow').replace('{n}', list.length), st);
-    h += '<tr class="sum"><td class="b">' + esc(t('unassignedRow')) + '</td><td></td><td></td><td></td><td class="num dim">—</td><td' + L + '><span class="dim">—</span></td><td class="num dim">—</td>' +
+    h += '<tr class="sum"><td class="b">' + esc(t('unassignedRow')) + '</td><td></td><td></td><td></td><td></td><td></td><td class="num dim">—</td><td' + L + '><span class="dim">—</span></td><td class="num dim">—</td>' +
       '<td' + L + '>' + z(un.left, 1) + '</td><td class="num">' + z(un.leftOrders, 1) + '</td><td' + L + '><span class="dim">—</span></td><td class="num dim">—</td><td' + L + '><span class="dim">—</span></td><td class="num">' + z(un.toRun) +
-      '</td><td class="gl">' + un.split.join(' / ') + '</td><td>' + seg(un.split) + '</td></tr>' + foot(t('totalRow'), gt, ' tot') + '</table></div><div class="note">' + esc(t('visitNote')) + ' ' + doneNote(S.people) + ' ' + esc(t('sinceNote')) + ' ' + esc(t('idleNote')) + ' ' + esc(t('awayNote', AWAY_MIN / 60)) + '</div></div>';
+      '</td><td class="gl">' + un.split.join(' / ') + '</td><td>' + seg(un.split) + '</td></tr>' + foot(t('totalRow'), gt, ' tot') + '</table></div><div class="note">' + esc(t('visitNote')) + ' ' + doneNote(S.people) + ' ' + esc(t('sinceNote')) + ' ' + esc(t('idleNote')) + ' ' + esc(t('awayNote', AWAY_MIN / 60)) + ' ' + esc(t('scoreNote')) + '</div></div>';
     return h;
   }
 
   /* Phone layout of the picker tab: one card per picker; sorting by a drop-down instead of column headers. */
-  var PK_SORTS = [['leftOrders', 'cLeft', 'cOrders'], ['left', 'cLeft', 'cTask'], ['pickingOrders', 'cPicking', 'cOrders'], ['doneOrders', 'cDone', 'cOrders'], ['total', 'cClaimed'], ['first', 'cFirst'], ['idle', 'cIdle'], ['last', 'cLast'], ['toRun', 'cVisits', 'cToRun'], ['ran', 'cVisits', 'cRan'], ['name', 'cPicker']];
+  var PK_SORTS = [['leftOrders', 'cLeft', 'cOrders'], ['score', 'cScore'], ['left', 'cLeft', 'cTask'], ['pickingOrders', 'cPicking', 'cOrders'], ['doneOrders', 'cDone', 'cOrders'], ['total', 'cClaimed'], ['first', 'cFirst'], ['idle', 'cIdle'], ['last', 'cLast'], ['toRun', 'cVisits', 'cToRun'], ['ran', 'cVisits', 'cRan'], ['name', 'cPicker']];
   function pickerPhone(list, un, st, gt, so, seg, day, grp) {
     function trio(o, onlyLeft) {
       function cell(k, orders, tasks, on) { return '<div><div class="k">' + esc(t(k)) + '</div><div class="v">' + (on ? fmt(orders) : '—') + '</div><div class="s">' + (on ? fmt(tasks) + ' ' + esc(t('tasks')) : '&nbsp;') + '</div></div>'; }
@@ -1418,14 +1443,14 @@
       var open = S.openPicker === p.name, off = i >= grp.here.length;
       if (off && i === grp.here.length) h += '<div class="awayh">' + grp.head + '</div>';
       h += '<div class="card pc' + (off ? ' away' : '') + '"><div class="rh" data-act="picker-open" data-id="' + esc(p.name) + '"><span class="tw">' + (open ? '▾' : '▸') + '</span><span class="nm">' + esc(p.name) + '</span><span class="cnt">' + (p.first ? esc(t('cFirst')) + ' ' + p.first.hm + ' · ' : '') + p.total + ' ' + esc(t('taken')) + '</span><span class="grow"></span>' +
-        '<button class="cp" data-act="copy" data-id="' + esc(p.name) + '">' + esc(t('copy')) + '</button></div>' + (p.last ? '<div class="mut lastl">' + esc(t('cLast')) + ' ' + esc(pkLast(p, day)) + (p.idle >= 0 ? ' · ' + esc(t('cIdle')) + ' <b>' + esc(pkIdle(p)) + '</b>' : p.idle === -1 ? ' · ' + esc(t('idlePk')) : '') + '</div>' : '') + trio(p) + tail(p) +
+        '<button class="cp" data-act="copy" data-id="' + esc(p.name) + '">' + esc(t('copy')) + '</button></div>' + (p.last ? '<div class="mut lastl">' + esc(t('cLast')) + ' ' + esc(pkLast(p, day)) + (p.idle >= 0 ? ' · ' + esc(t('cIdle')) + ' <b>' + esc(pkIdle(p)) + '</b>' : p.idle === -1 ? ' · ' + esc(t('idlePk')) : '') + '</div>' : '') + (p.score == null ? '' : '<div class="mut scl">' + esc(t('cScore')) + ' <b class="sc' + scoreCls(p) + '">' + p.score + '</b> · ' + esc(t('cStdAct')) + ' ' + fmt(Math.round(p.std)) + ' / ' + fmt(Math.round(p.act)) + '</div>') + trio(p) + tail(p) +
         (open ? p.open.sort(openOrder).map(otItem).join('') + (p.fin.length ? '<div class="sec">' + esc(t('doneSec', p.fin.length)) + '</div>' + p.fin.sort(finOrder).map(otItem).join('') : '') : p.open.filter(function (x) { return x.kind === 'pk'; }).sort(openOrder).map(otItem).join('')) + '</div>';
     });
     function sumCard(label, sub, o, cls, onlyLeft) { return '<div class="card pc' + (cls || '') + '"><div class="rh"><span class="nm">' + esc(label) + '</span><span class="cnt">' + sub + '</span></div>' + trio(o, onlyLeft) + tail(o, onlyLeft) + '</div>'; }
     h += sumCard(t('subtotalRow', list.length), fmt(st.total) + ' ' + esc(t('taken')), st) +
       sumCard(t('unassignedRow'), '', { pickingOrders: 0, picking: 0, leftOrders: un.leftOrders, left: un.left, doneOrders: 0, done: 0, split: un.split, ran: 0, toRun: un.toRun }, '', true) +
       sumCard(t('totalRow'), fmt(gt.total) + ' ' + esc(t('taken')), gt, ' tot');
-    return h + '<div class="note">' + esc(t('visitNote')) + ' ' + doneNote(S.people) + ' ' + esc(t('sinceNote')) + ' ' + esc(t('idleNote')) + ' ' + esc(t('awayNote', AWAY_MIN / 60)) + '</div>';
+    return h + '<div class="note">' + esc(t('visitNote')) + ' ' + doneNote(S.people) + ' ' + esc(t('sinceNote')) + ' ' + esc(t('idleNote')) + ' ' + esc(t('awayNote', AWAY_MIN / 60)) + ' ' + esc(t('scoreNote')) + '</div>';
   }
 
   /* ---------- packer tab ----------
@@ -2369,7 +2394,7 @@
       '.dlg dl{display:grid;grid-template-columns:150px 1fr;gap:8px 12px;margin:0 0 16px}.dlg dt{color:#667085}.dlg dd{margin:0;font-weight:600}',
       '.dlg .ft{display:flex;justify-content:flex-end;gap:10px;margin-top:4px}.dlg .warn{background:#fffaeb;border:1px solid #fedf89;color:#93370d;border-radius:8px;padding:8px 12px;font-size:12px;margin-bottom:12px}.dlg .warn .ck{display:flex;margin-top:8px;font-weight:600}',
       '.kpis.k3{grid-template-columns:repeat(3,minmax(0,1fr))}.ph .kpis.k3{grid-template-columns:1fr 1fr}.seg{display:flex;height:10px;border-radius:3px;overflow:hidden;min-width:110px;background:#f2f4f7}.seg i{display:block;height:100%}.gl{border-left:1px solid #f0f2f5}th.ctr{text-align:center}',
-      '.sort{cursor:pointer;user-select:none;-webkit-user-select:none}.sort:hover{color:#1d4ed8}.sort.on{color:#1d4ed8}.sort .ar{font-size:9px;margin-left:3px}.sel{cursor:text;user-select:text;-webkit-user-select:text}.cp{margin-left:6px;padding:0 6px;height:20px;border:1px solid #d0d5dd;border-radius:4px;background:#fff;color:#475467;font-size:11px;line-height:18px;font-weight:500;cursor:pointer;visibility:hidden}tr:hover .cp,.cp.ok{visibility:visible}.cp:hover{color:#1d4ed8;border-color:#1d4ed8}.cp.ok{color:#067647;border-color:#067647}tr.click{cursor:pointer}tr.click:hover td{background:#f5f8ff}tr.hasnow td{border-bottom:0;padding-bottom:2px}tr.nowr{cursor:pointer}tr.nowr td{padding:0 8px 8px 30px}.nl{display:flex;flex-wrap:wrap;align-items:center;gap:3px 14px;padding:3px 10px;margin-top:2px;background:#f5f8ff;border-left:3px solid #1f58e6;border-radius:0 4px 4px 0;font-size:12px;white-space:nowrap}.nl .nk{color:#1f58e6;font-weight:700;font-size:11px}.nl .code{font-weight:700;min-width:150px}.nl .ln{min-width:170px}.nl .tm{font-variant-numeric:tabular-nums}.nl .sofar{color:#1f58e6;font-weight:600;min-width:96px}.nl .mu{color:#667085}tr.awayh td{padding:9px 8px 6px;background:#f7f8fa;border-top:2px solid #e3e7ee;font-size:12px;font-weight:700;color:#475467}.awayh .hold2{color:#b54708}tr.away td{color:#667085}tr.away td.b .sel{color:#475467}.ph .awayh{margin:16px 2px 8px;padding-top:10px;border-top:2px solid #e3e7ee;font-size:13px;font-weight:700;color:#475467}.ph .card.away .nm{color:#667085}tr.sum td{background:#fafbfc;border-top:2px solid #e3e7ee}tr.sum+tr.sum td{border-top:1px solid #e3e7ee}tr.sum.tot td{background:#eef2f7;font-weight:700;border-top:2px solid #c9d1dc}tr.grpc td{background:#f7f8fa}td.sub{padding:4px 8px 12px 30px;background:#fbfcfe}td.sub table th{font-size:11px}td.sub td.tm{white-space:nowrap;font-variant-numeric:tabular-nums}td.sub td.sofar{color:#1f58e6}td.sub tr.sec td{padding-top:10px;font-size:11px;font-weight:700;color:#667085;border-bottom:1px solid #e3e7ee}td.sub tr.fin td{color:#667085}td.sub tr.fin td.b{font-weight:500}.ind{padding-left:22px;font-weight:400}.mid{font-size:19px}',
+      '.sc b{font-size:14px}.sc.hi,.sc.hi b{color:#067647}.sc.lo,.sc.lo b{color:#b42318}.sc.few,.sc.few b{color:#98a2b3;font-weight:500}td.mins{color:#667085;white-space:nowrap}.ph .scl{margin-top:2px}.ph .scl b.sc{font-size:15px}.sort{cursor:pointer;user-select:none;-webkit-user-select:none}.sort:hover{color:#1d4ed8}.sort.on{color:#1d4ed8}.sort .ar{font-size:9px;margin-left:3px}.sel{cursor:text;user-select:text;-webkit-user-select:text}.cp{margin-left:6px;padding:0 6px;height:20px;border:1px solid #d0d5dd;border-radius:4px;background:#fff;color:#475467;font-size:11px;line-height:18px;font-weight:500;cursor:pointer;visibility:hidden}tr:hover .cp,.cp.ok{visibility:visible}.cp:hover{color:#1d4ed8;border-color:#1d4ed8}.cp.ok{color:#067647;border-color:#067647}tr.click{cursor:pointer}tr.click:hover td{background:#f5f8ff}tr.hasnow td{border-bottom:0;padding-bottom:2px}tr.nowr{cursor:pointer}tr.nowr td{padding:0 8px 8px 30px}.nl{display:flex;flex-wrap:wrap;align-items:center;gap:3px 14px;padding:3px 10px;margin-top:2px;background:#f5f8ff;border-left:3px solid #1f58e6;border-radius:0 4px 4px 0;font-size:12px;white-space:nowrap}.nl .nk{color:#1f58e6;font-weight:700;font-size:11px}.nl .code{font-weight:700;min-width:150px}.nl .ln{min-width:170px}.nl .tm{font-variant-numeric:tabular-nums}.nl .sofar{color:#1f58e6;font-weight:600;min-width:96px}.nl .mu{color:#667085}tr.awayh td{padding:9px 8px 6px;background:#f7f8fa;border-top:2px solid #e3e7ee;font-size:12px;font-weight:700;color:#475467}.awayh .hold2{color:#b54708}tr.away td{color:#667085}tr.away td.b .sel{color:#475467}.ph .awayh{margin:16px 2px 8px;padding-top:10px;border-top:2px solid #e3e7ee;font-size:13px;font-weight:700;color:#475467}.ph .card.away .nm{color:#667085}tr.sum td{background:#fafbfc;border-top:2px solid #e3e7ee}tr.sum+tr.sum td{border-top:1px solid #e3e7ee}tr.sum.tot td{background:#eef2f7;font-weight:700;border-top:2px solid #c9d1dc}tr.grpc td{background:#f7f8fa}td.sub{padding:4px 8px 12px 30px;background:#fbfcfe}td.sub table th{font-size:11px}td.sub td.tm{white-space:nowrap;font-variant-numeric:tabular-nums}td.sub td.sofar{color:#1f58e6}td.sub tr.sec td{padding-top:10px;font-size:11px;font-weight:700;color:#667085;border-bottom:1px solid #e3e7ee}td.sub tr.fin td{color:#667085}td.sub tr.fin td.b{font-weight:500}.ind{padding-left:22px;font-weight:400}.mid{font-size:19px}',
       '.fldck{display:flex!important;align-items:flex-start;gap:8px;margin-bottom:12px;font-size:12px;color:#475467}',
       '.fld{display:block;margin-bottom:12px}.fld span{display:block;font-size:12px;color:#667085;margin-bottom:4px}.fld input{width:100%;height:32px;padding:0 10px;border:1px solid #d0d5dd;border-radius:6px;font:inherit;color:#1f2733}',
       /* phone layout. The button is drawn while the page is still 1200 wide (shrunk to a third), so it is made three times larger. */
