@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lecangs WMS 2C Outbound Assistant
 // @namespace    lecangs.wms.outbound-assistant
-// @version      1.11.0
+// @version      1.11.1
 // @description  View-only: Large Parcel 2C dashboard (stages, completion, hourly work), suggested picking-task priorities and waves, load per picker and per carrier. It only reads; it never changes WMS.
 // @homepageURL  https://github.com/conanlee007/warehouse-userscripts
 // @updateURL    https://raw.githubusercontent.com/conanlee007/warehouse-userscripts/main/wms-2c-outbound-assistant.user.js
@@ -92,7 +92,7 @@
       fab: '出库助手', title: '2C 出库助手', refresh: '刷新', close: '关闭', rules: '规则设置', readAt: '读取于', whTime: '仓库当地时间', onDemand: '只在打开和点刷新时读取',
       totalP: '合计', byCarrierP: '按快递分（打包单）', tabPacker: '打包员', packersToday: '今天打包的人', packingNow: '正在打包', stillPack: '还要打包', eachPacker: '每个打包员', packerSub: '点列头排序，再点一次反过来 · 点一行看他的打包单',
       cPacker: '打包员', cPacking: '正在打包', cPackTask: '打包单', noPacker: '未开始（还没有打包人）', idlePg: '打包中', lastTipP: '他今天最后一张完成的打包单的结束时间', idleTipP: '距离他最后一张打包单结束过去了多久；有单正在打包时不算', idleNoteP: '空闲 = 距离他最后一张打包单结束过去了多久，只在他名下没有正在打包的单时计算，休息和吃饭也算在内。', firstTipP: '今天第一张打包单的开始时间',
-      packNote: '开始时间 = 他今天第一张打包单的开始时间。今天已完成 = 今天创建并完成的打包单。C / NC 取 WMS 打包单上的值，没有就不显示。SKU 数取自对应的拣货单，"·" 表示还不知道。',
+      packNote: '开始时间 = 他今天第一张打包单的开始时间。今天已完成 = 今天完成的打包单，不管哪天创建（往前看 7 天）。C / NC 取 WMS 打包单上的值，没有就不显示。SKU 数取自对应的拣货单，"·" 表示还不知道。',
       justDone: '刚完成', justDoneTip: '两次读取之间完成的；准确的结束时间在下一次完整读取后出现（最多 5 分钟）',
       tooSoon: '{n} 秒前刚读过，{m} 秒后可以再读（多人同时使用时减轻 WMS 负担）。现在显示的是上次读到的数据。', autoEvery: '这个页签显示时每 {n} 分钟自动刷新', slowNote: 'WMS 响应慢，已自动放慢',
       focus: '快递侧重', fcNone: '不侧重', fcFirst: '先做 {n}', holdBar: '{h} 已暂停：{h} 的拣货单全部建议降到 Low，也不建议给 {h} 汇波。场地腾出来以后，切回"不侧重"再执行一次。', rfRest: '其他', rfHold: '{h} 全部（暂停）',
@@ -132,7 +132,7 @@
       sortTip: '点一下按这一列排序，再点一次反过来', copy: '复制', copied: '已复制', copyFail: '没复制成', assignedLeft: '已分配、还没拣完', notAssigned: '还没分配给人', eachPicker: '每个拣货员', pickerSub: '点列头排序，再点一次反过来 · 点一行看他名下的拣货单（没拣完的和今天已完成的） · 人名可以选中复制', cStart: '开始', cEnd: '结束', cUsed: '耗时', uMin: '分钟', uHr: '小时', soFar: '已 {n}', soFarTip: '还在拣：从开始到现在', doneSec: '今天已完成（{n} 张，最近完成的在前）', cFirst: '开始时间', sinceTip: '今天第一张拣货单的开始时间', sinceNote: '开始时间 = 他今天第一张拣货单的开始时间。', awayHead: '不在现场（空闲超过 {n} 小时）', awayHold: '名下还有没拣的', awayN: '不在现场', awayNote: '空闲超过 {n} 小时的人视为已不在现场，单独列在下面一组，组内自己排序，不和上面的人混排。', cLast: '最后结束', cIdle: '空闲', idlePk: '拣货中', lastTip: '他今天最后一张完成的拣货单的结束时间', idleTip: '距离他最后一张拣货单结束过去了多久；有单正在拣时不算', idleNote: '空闲 = 距离他最后一张拣货单结束过去了多久，只在他名下没有正在拣的单时计算，休息和吃饭也算在内。', other: '其他',
       cClaimed: '今天领取', byCarrier: '按快递分（拣货单）', cDone: '今天已完成', cPicking: '正在拣', cLeft: '后面还有', cVisits: '跑储位次数', cRan: '已跑', cToRun: '还要跑', unassignedRow: '未分配（还没给人）', subtotalRow: '小计（{n} 个拣货员）', totalRow: '合计（小计 + 未分配）',
       visitNote: '跑储位次数：一张拣货单要去几个储位就算几次；不同拣货单去同一个储位，每张各算一次。只去一个储位的拣货单直接算 1 次，其余的逐张读明细，每张只读一次、存在这台电脑上。',
-      visitLoading: '正在读取储位明细', visitFail: '有 {n} 张拣货单的储位明细没读到，次数里没算它们', doneNote: '今天已完成 = 今天创建并拣完的拣货单。',
+      visitLoading: '正在读取储位明细', visitFail: '有 {n} 张拣货单的储位明细没读到，次数里没算它们', doneNote: '今天已完成 = 今天拣完的拣货单，不管哪天创建（往前看 7 天）。', oldN: '其中 {n} 张是前几天创建的。', oldReading: '正在读取前几天创建的单', oldFail: '前几天创建的单有 {n} 次没读到，“今天已完成”可能偏少；下次读取会再试',
       leftOf: '还没拣完', inWork: '在做', noOne: '没人在做', fewest: '每人名下单量最多的线路', perHead: '每人名下', carrierTitle: '每家快递、每条线路的拣货投入', carrierSub: '"在做的人" = 名下有这条线路待拣或在拣的拣货单',
       cUnassigned: '未分配', cAwait: '待拣', tasksOrders: '张 / 单', cWorkers: '在做的人', cPerHead: '每人名下待拣单量', cWho: '谁在做（名下待拣张数）', more: '另 {n} 人', carrierNote: '未分配的拣货单还没有人，不计入"在做的人"。同一个人可以同时在几条线路上。'
     },
@@ -140,7 +140,7 @@
       fab: 'Outbound', title: '2C Outbound Assistant', refresh: 'Refresh', close: 'Close', rules: 'Rules', readAt: 'Read at', whTime: 'warehouse time', onDemand: 'read only when opened or refreshed',
       totalP: 'Total', byCarrierP: 'By carrier (tasks)', tabPacker: 'Packers', packersToday: 'Packers today', packingNow: 'packing now', stillPack: 'Still to pack', eachPacker: 'Each packer', packerSub: 'click a column header to sort, click again to reverse · click a row for his pack tasks',
       cPacker: 'Packer', cPacking: 'Packing', cPackTask: 'Pack task', noPacker: 'Not started (no packer yet)', idlePg: 'Packing', lastTipP: 'End time of the pack task he finished last today', idleTipP: 'Time since his last pack task ended; not counted while one of his tasks is in packing', idleNoteP: 'Idle = time since his last pack task ended, counted only while none of his tasks is in packing; breaks and lunch are included.', firstTipP: 'Start time of his first pack task today',
-      packNote: 'Start time = start of his first pack task today. Done today = pack tasks created and finished today. C / NC is what WMS has on the pack task; nothing is shown when it has none. SKUs come from the matching pick task; "·" = not known yet.',
+      packNote: 'Start time = start of his first pack task today. Done today = pack tasks finished today, whatever day they were created (up to 7 days back). C / NC is what WMS has on the pack task; nothing is shown when it has none. SKUs come from the matching pick task; "·" = not known yet.',
       justDone: 'Just finished', justDoneTip: 'Finished between two reads; the exact end time shows after the next full read (5 min at most)',
       tooSoon: 'Read {n} s ago; it can be read again in {m} s (this keeps the load on WMS low when many people use it). Showing the data from the last read.', autoEvery: 'auto-refresh every {n} min while this tab is showing', slowNote: 'WMS is answering slowly: slowed down',
       focus: 'Carrier focus', fcNone: 'No focus', fcFirst: '{n} first', holdBar: '{h} is on hold: every {h} pick task is suggested Low and no {h} wave is suggested. When the floor is clear, switch back to "No focus" and apply once more.', rfRest: 'everything else', rfHold: 'all {h} tasks (on hold)',
@@ -180,7 +180,7 @@
       sortTip: 'Click to sort by this column, click again to reverse', copy: 'Copy', copied: 'Copied', copyFail: 'Not copied', assignedLeft: 'Assigned, not finished', notAssigned: 'Not assigned to anyone', eachPicker: 'Each picker', pickerSub: 'click a column header to sort, click again to reverse · click a row for his tasks (open and done today) · names can be selected and copied', cStart: 'Start', cEnd: 'End', cUsed: 'Time used', uMin: 'min', uHr: 'h', soFar: '{n} so far', soFarTip: 'Still picking: from start until now', doneSec: 'Done today ({n}, latest first)', cFirst: 'Start time', sinceTip: 'Start time of his first pick task today', sinceNote: 'Start time = start of his first pick task today.', awayHead: 'Not on site (idle over {n} h)', awayHold: 'still holding', awayN: 'not on site', awayNote: 'A picker idle for more than {n} h is taken as no longer on site: he is listed in a group of his own at the bottom, sorted within that group only.', cLast: 'Last finished', cIdle: 'Idle', idlePk: 'Picking', lastTip: 'End time of the pick task he finished last today', idleTip: 'Time since his last pick task ended; not counted while one of his tasks is in picking', idleNote: 'Idle = time since his last pick task ended, counted only while none of his tasks is in picking; breaks and lunch are included.', other: 'other',
       cClaimed: 'Taken today', byCarrier: 'By carrier (tasks)', cDone: 'Done today', cPicking: 'Picking', cLeft: 'Still to pick', cVisits: 'Location visits', cRan: 'made', cToRun: 'to make', unassignedRow: 'Unassigned (no picker yet)', subtotalRow: 'Subtotal ({n} pickers)', totalRow: 'Total (subtotal + unassigned)',
       visitNote: 'Location visits: a task counts one visit per location it goes to; two tasks going to the same location count once each. Single-location tasks count 1; for the others the detail is read once per task and kept on this computer.',
-      visitLoading: 'Reading pick details', visitFail: 'the locations of {n} tasks could not be read and are not counted', doneNote: 'Done today = tasks created and finished today.',
+      visitLoading: 'Reading pick details', visitFail: 'the locations of {n} tasks could not be read and are not counted', doneNote: 'Done today = tasks finished today, whatever day they were created (up to 7 days back).', oldN: '{n} of them were created on earlier days.', oldReading: 'Reading tasks created on earlier days', oldFail: '{n} reads of tasks created on earlier days failed: “Done today” may be short; it is tried again at the next read',
       leftOf: 'not finished', inWork: 'working', noOne: 'nobody on it', fewest: 'Line with the most orders per picker', perHead: 'per picker', carrierTitle: 'Picking effort per carrier and line', carrierSub: '"Working" = pickers who hold a task of this line that is waiting or in progress',
       cUnassigned: 'Unassigned', cAwait: 'Awaiting', tasksOrders: 'tasks / orders', cWorkers: 'Working', cPerHead: 'Awaiting orders per picker', cWho: 'Who (awaiting tasks held)', more: '{n} more', carrierNote: 'Unassigned tasks have no picker and are not counted under "working". One picker can be on several lines.'
     }
@@ -316,7 +316,7 @@
     return {
       id: String(x.id), code: x.code || '', wave: x.sourceCode || '', status: x.taskStatus, statusLabel: x.taskStatusLabel || x.taskStatus,
       orders: +x.orderNum || 0, skus: +x.itemClassNum || 0, carrier: x.wmsCarrierName || '', line: x.wmsLineName || '', cnc: cncOf(x), zone: x.warehouseAreaCodes || '', level: x.locationTypeLabel || '',
-      picker: (x.assignee && x.assignee.username) || '', worker: (x.worker && x.worker.username) || '', single: x.category === 'SINGLE_LOCATION', start: x.startPickTime || x._startPickTime || '', end: x.endPickTime || x._endPickTime || '',
+      picker: (x.assignee && x.assignee.username) || '', worker: (x.worker && x.worker.username) || '', single: x.category === 'SINGLE_LOCATION', created: x.createTime || x.gmtCreate || '', start: x.startPickTime || x._startPickTime || '', end: x.endPickTime || x._endPickTime || '',
       over: /^(yes|是|s[ií])$/i.test(String(x.overtimeStrLabel || '').trim()), due: false, cur: RANK[cur] == null ? 'NORMAL' : cur,
       eligible: !x.agvType && (!x.pickTaskType || x.pickTaskType === 'NORMAL')     // WMS itself leaves AGV and urgent picking tasks out of Adjust priority
     };
@@ -635,9 +635,67 @@
     return out;
   }
   function stLabel(x) { return x.guess ? t('justDone') : x.statusLabel; }
-  /* Open tasks (unassigned, awaiting, picking) from the last 7 days as on the page; finished ones only if created today,
-     because WMS rolls unfinished tasks back at midnight, so today's finished tasks were created today.
-     The open ones are read every time; the finished ones in full at most every DONE_EVERY_MS (see goneSince). */
+  /* Finished today, created on an earlier day (v1.11.1, 2026-12-05). The WMS lists filter by creation date only, so reading
+     "created today" misses a task that was created on an earlier day and finished today; with a backlog being picked, a picker
+     who only worked on old tasks was not listed at all. Finished tasks created on each of the OLD_DAYS days before today are
+     therefore read per creation day, and the ones finished today are kept in localStorage for the day. To keep the load low, a
+     day is read again only when its number of finished tasks changed (one request for one row tells), and that number is asked
+     only for the creation days of tasks that left the open list since the last look (nothing left: nothing asked). A day first
+     noticed at a finished-read is asked again at the next one, in case the task was only between two status lists. The first
+     two finished-reads after a page load ask every day. */
+  var OLD_KEY = 'wms2cAssistant.doneOld', OLD_DAYS = 7, OLD = null;
+  /* Creation days of the tasks that were open in `before` and are not in `now`; null when one of them has no usable creation
+     time (then every day is asked). */
+  function goneDaysOf(before, now) {
+    var here = {}, o = {}, ok = true;
+    now.forEach(function (x) { here[x.id] = 1; });
+    before.forEach(function (x) { if (x.kind === 'dn' || here[x.id]) return; var c = tm(x.created); if (c) o[c.d] = 1; else ok = false; });
+    return ok ? o : null;
+  }
+  function joinDays(a, b) { return a && b ? merge(a, b) : null; }
+  /* io: range(day) -> the filter for one creation day, count(range, status) -> rows there are (-1 = not told),
+     read(range, status) -> all rows, norm(row). Resolves to { rows: finished today, fail: reads that failed }. */
+  function doneEarlier(kind, wh, day, statuses, io, ask) {
+    if (!OLD) OLD = readJson(OLD_KEY, {});
+    var key = wh.id + '|' + day, c = OLD[kind] && OLD[kind].key === key ? OLD[kind] : (OLD[kind] = { key: key, days: {} });
+    var st = { todo: 0, done: 0, fail: 0 }, jobs = [], dirty = false, days = [];
+    function endsToday(x) { var e = tm(x.end); return !!e && e.d === day; }
+    for (var i = 1; i <= OLD_DAYS; i++) days.push(shiftDate(day, -i));
+    days.forEach(function (d) {
+      var have = c.days[d] || (c.days[d] = {}), range = io.range(d);
+      statuses.forEach(function (sk) {
+        if (have[sk] && ask && !ask[d]) return;       // nothing created that day left the open list since the last look
+        jobs.push(function () {
+          if (S.authLost) return Promise.resolve();
+          return (have[sk] ? io.count(range, sk) : Promise.resolve(-1)).then(function (n) {   // nothing kept yet: read straight away
+            if (have[sk] && n >= 0 && have[sk].n === n) return null;
+            if (n === 0) { have[sk] = { n: 0, rows: [] }; dirty = true; return null; }
+            return io.read(range, sk).then(function (rows) { have[sk] = { n: n >= 0 ? n : rows.length, rows: rows.map(io.norm).filter(endsToday) }; dirty = true; });
+          }).then(null, function () { st.fail++; }).then(function () { st.done++; S.prog = t('oldReading') + ' ' + st.done + ' / ' + st.todo; render(); });
+        });
+      });
+    });
+    st.todo = jobs.length;
+    return pool(jobs, POOL).then(null, function () { /* each job handles its own failure */ }).then(function () {
+      S.prog = '';
+      if (S.authLost) throw new Error(t('signIn'));
+      if (dirty) writeJson(OLD_KEY, OLD);
+      var out = [];
+      days.forEach(function (d) { statuses.forEach(function (sk) { if (c.days[d][sk]) out = out.concat(c.days[d][sk].rows); }); });
+      return { rows: out, fail: st.fail };
+    });
+  }
+  /* Today's finished rows plus the earlier-created ones, without doubles. */
+  function withEarlier(done, o) {
+    var have = {};
+    done.forEach(function (x) { have[x.id] = 1; });
+    return done.concat(o.rows.filter(function (x) { return !have[x.id]; }));
+  }
+  function doneNote(d) { return esc(t('doneNote') + (d && d.old && d.old.n ? ' ' + t('oldN', d.old.n) : '')); }
+  function oldWarn(d) { return d && d.old && d.old.fail ? '<div class="msg warnbox">' + esc(t('oldFail', d.old.fail)) + '</div>' : ''; }
+  /* Open tasks (unassigned, awaiting, picking) from the last 7 days as on the page; finished ones: those created today, plus
+     those created on the 7 days before and finished today (see doneEarlier; until v1.11.0 only the ones created today).
+     The open ones are read every time; the finished ones at most every DONE_EVERY_MS (see goneSince). */
   function loadPeople(noVisits) {
     return loadWh().then(function (wh) {
       whSeen(wh);
@@ -647,10 +705,17 @@
       var reads = [fetchByStatus(open, 'CREATED'), fetchByStatus(open, 'OBTAINED'), fetchByStatus(open, 'PICKING')];
       if (full) reads.push(fetchByStatus(today, 'COMPLETED'), fetchByStatus(today, 'ABNORMAL_COMPLETED'));
       return Promise.all(reads).then(function (r) {
-        var openNow = [].concat(r[0], r[1], r[2]).map(normTask).map(kindOf);
-        var done = full ? [].concat(r[3], r[4]).map(normTask).map(kindOf) : prev.tasks.filter(function (x) { return x.kind === 'dn' && !x.guess; });
-        var gone = full ? [] : goneSince(prev.tasks, openNow, done);
-        S.people = { at: Date.now(), doneAt: full ? Date.now() : prev.doneAt, key: key, tasks: openNow.concat(done, gone), seq: (S.people ? S.people.seq : 0) + 1, noVisits: !!noVisits };
+        var openNow = [].concat(r[0], r[1], r[2]).map(normTask).map(kindOf), od = prev ? goneDaysOf(prev.tasks, openNow) : null, seen = prev ? joinDays(prev.goneDays, od) : null;
+        if (!full) return { openNow: openNow, done: prev.tasks.filter(function (x) { return x.kind === 'dn' && !x.guess; }), old: prev.old, goneDays: seen };
+        var done = [].concat(r[3], r[4]).map(normTask).map(kindOf);
+        return doneEarlier('pick', wh, day, ['COMPLETED', 'ABNORMAL_COMPLETED'], {
+          range: function (d) { return merge(common, { createStartTime: d + ' 00:00:00', createEndTime: d + ' 23:59:59' }); },
+          count: function (rg, sk) { return apiRaw('POST', U.pickPage, merge(rg, { currentPage: 1, pageSize: 1, pickTaskStatus: sk })).then(function (j) { return j.totalCount != null && isFinite(+j.totalCount) ? +j.totalCount : -1; }); },
+          read: fetchByStatus, norm: function (x) { return kindOf(normTask(x)); }
+        }, seen).then(function (o) { return { openNow: openNow, done: withEarlier(done, o), old: { n: o.rows.length, fail: o.fail }, goneDays: o.fail ? seen : od }; });
+      }).then(function (d) {
+        var gone = full ? [] : goneSince(prev.tasks, d.openNow, d.done);
+        S.people = { at: Date.now(), doneAt: full ? Date.now() : prev.doneAt, key: key, tasks: d.openNow.concat(d.done, gone), seq: (S.people ? S.people.seq : 0) + 1, noVisits: !!noVisits, old: d.old, goneDays: d.goneDays };
         if (!noVisits) loadVisits(wh, day);
       });
     });
@@ -691,30 +756,37 @@
     var st = String(x.status || x.taskStatus || '').toUpperCase(), who = (x.worker && x.worker.username) || '';
     return {
       id: String(x.id), code: x.code || '', src: x.taskSourceCode || '', status: st, statusLabel: x.statusLabel || st, orders: +x.orderNum || 0, skus: +x.itemClassNum || 0,
-      carrier: x.wmsCarrierName || '', line: x.wmsLineName || '', cnc: cncOf(x.waveConditionInfo || x), who: who, start: x.startTime || '', end: x.endTime || '', cur: 'NORMAL',
+      carrier: x.wmsCarrierName || '', line: x.wmsLineName || '', cnc: cncOf(x.waveConditionInfo || x), who: who, created: x.createTime || '', start: x.startTime || '', end: x.endTime || '', cur: 'NORMAL',
       kind: PACK_DONE.test(st) ? 'dn' : /START|PACKING|PROCESS/.test(st) ? 'pk' : who ? 'aw' : 'un'
     };
   }
-  /* Same pattern as loadPeople: not-finished pack tasks of the last 7 days every time, finished ones (created today) in full
-     at most every DONE_EVERY_MS. */
+  /* Same pattern as loadPeople: not-finished pack tasks of the last 7 days every time; finished ones (created today, plus
+     created on the 7 days before and finished today) at most every DONE_EVERY_MS. */
   function loadPacks() {
     return loadWh().then(function (wh) {
       whSeen(wh);
-      var day = nowIn(wh.tz).date, key = wh.id + '|' + day, nOpen = 0;
+      var day = nowIn(wh.tz).date, key = wh.id + '|' + day, nOpen = 0, doneKeys = [];
       var open = { startCreateTime: shiftDate(day, -7) + ' 00:00:00', endCreateTime: day + ' 23:59:59' }, today = { startCreateTime: day + ' 00:00:00', endCreateTime: day + ' 23:59:59' };
       var prev = S.packs && S.packs.key === key ? S.packs : null, full = !prev || Date.now() - prev.doneAt >= DONE_EVERY_MS * S.slow;
       return (S.packKeys ? Promise.resolve(S.packKeys) : packStatuses(open)).then(function (keys) {
         if (keys) S.packKeys = keys; else keys = { open: ['CREATE', 'START'], done: ['FINISH', 'EXCEPTION'] };
         var jobs = keys.open.map(function (k) { return fetchPacks(open, k); });
-        nOpen = jobs.length;
+        nOpen = jobs.length; doneKeys = keys.done;
         if (full) keys.done.forEach(function (k) { jobs.push(fetchPacks(today, k)); });
         return Promise.all(jobs);
       }).then(function (r) {
         function flat(a) { return [].concat.apply([], a); }
-        var openNow = flat(r.slice(0, nOpen)).map(normPack).filter(function (x) { return x.kind !== 'dn'; });
-        var done = full ? flat(r.slice(nOpen)).map(normPack) : prev.tasks.filter(function (x) { return x.kind === 'dn' && !x.guess; });
-        var gone = full ? [] : goneSince(prev.tasks, openNow, done);
-        S.packs = { at: Date.now(), doneAt: full ? Date.now() : prev.doneAt, key: key, tasks: openNow.concat(done, gone) };
+        var openNow = flat(r.slice(0, nOpen)).map(normPack).filter(function (x) { return x.kind !== 'dn'; }), od = prev ? goneDaysOf(prev.tasks, openNow) : null, seen = prev ? joinDays(prev.goneDays, od) : null;
+        if (!full) return { openNow: openNow, done: prev.tasks.filter(function (x) { return x.kind === 'dn' && !x.guess; }), old: prev.old, goneDays: seen };
+        var done = flat(r.slice(nOpen)).map(normPack);
+        return doneEarlier('pack', wh, day, doneKeys, {
+          range: function (d) { return { startCreateTime: d + ' 00:00:00', endCreateTime: d + ' 23:59:59' }; },
+          count: function (rg, sk) { return apiRaw('POST', U.packPage, merge(rg, { pagination: { currentPage: 1, pageSize: 1 }, taskStatus: sk })).then(packTotal); },
+          read: fetchPacks, norm: normPack
+        }, seen).then(function (o) { return { openNow: openNow, done: withEarlier(done, o), old: { n: o.rows.length, fail: o.fail }, goneDays: o.fail ? seen : od }; });
+      }).then(function (d) {
+        var gone = full ? [] : goneSince(prev.tasks, d.openNow, d.done);
+        S.packs = { at: Date.now(), doneAt: full ? Date.now() : prev.doneAt, key: key, tasks: d.openNow.concat(d.done, gone), old: d.old, goneDays: d.goneDays };
         /* SKU counts come from the picking tasks. Read them (without the location details) when some are missing and the
            picking tasks held here are old; if the source numbers turn out not to be picking task codes, stop asking. */
         var have = {}, tasks = S.packs.tasks;
@@ -1253,6 +1325,7 @@
       kpi(t('notAssigned'), fmt(un.left) + ' ' + esc(t('tasks')), fmt(un.leftOrders) + ' ' + esc(t('orders')), un.left ? 'bad' : '') + '</div>';
     if (v.todo && v.done < v.todo) h += '<div class="msg info">' + esc(t('visitLoading')) + ' ' + v.done + ' / ' + v.todo + '…</div>';
     else if (v.fail) h += '<div class="msg warnbox">' + esc(t('visitFail', v.fail)) + '</div>';
+    h += oldWarn(S.people);
     var hk = h;   // KPIs and notices only: the phone layout continues from here
     function seg(a) {
       var tot = a[0] + a[1] + a[2] || 1, col = ['#6d28d9', '#9a6324', '#98a2b3'];
@@ -1302,7 +1375,7 @@
     h += foot(t('subtotalRow').replace('{n}', list.length), st);
     h += '<tr class="sum"><td class="b">' + esc(t('unassignedRow')) + '</td><td></td><td></td><td></td><td class="num dim">—</td><td' + L + '><span class="dim">—</span></td><td class="num dim">—</td>' +
       '<td' + L + '>' + z(un.left, 1) + '</td><td class="num">' + z(un.leftOrders, 1) + '</td><td' + L + '><span class="dim">—</span></td><td class="num dim">—</td><td' + L + '><span class="dim">—</span></td><td class="num">' + z(un.toRun) +
-      '</td><td class="gl">' + un.split.join(' / ') + '</td><td>' + seg(un.split) + '</td></tr>' + foot(t('totalRow'), gt, ' tot') + '</table></div><div class="note">' + esc(t('visitNote')) + ' ' + esc(t('doneNote')) + ' ' + esc(t('sinceNote')) + ' ' + esc(t('idleNote')) + ' ' + esc(t('awayNote', AWAY_MIN / 60)) + '</div></div>';
+      '</td><td class="gl">' + un.split.join(' / ') + '</td><td>' + seg(un.split) + '</td></tr>' + foot(t('totalRow'), gt, ' tot') + '</table></div><div class="note">' + esc(t('visitNote')) + ' ' + doneNote(S.people) + ' ' + esc(t('sinceNote')) + ' ' + esc(t('idleNote')) + ' ' + esc(t('awayNote', AWAY_MIN / 60)) + '</div></div>';
     return h;
   }
 
@@ -1338,7 +1411,7 @@
     h += sumCard(t('subtotalRow', list.length), fmt(st.total) + ' ' + esc(t('taken')), st) +
       sumCard(t('unassignedRow'), '', { pickingOrders: 0, picking: 0, leftOrders: un.leftOrders, left: un.left, doneOrders: 0, done: 0, split: un.split, ran: 0, toRun: un.toRun }, '', true) +
       sumCard(t('totalRow'), fmt(gt.total) + ' ' + esc(t('taken')), gt, ' tot');
-    return h + '<div class="note">' + esc(t('visitNote')) + ' ' + esc(t('doneNote')) + ' ' + esc(t('sinceNote')) + ' ' + esc(t('idleNote')) + ' ' + esc(t('awayNote', AWAY_MIN / 60)) + '</div>';
+    return h + '<div class="note">' + esc(t('visitNote')) + ' ' + doneNote(S.people) + ' ' + esc(t('sinceNote')) + ' ' + esc(t('idleNote')) + ' ' + esc(t('awayNote', AWAY_MIN / 60)) + '</div>';
   }
 
   /* ---------- packer tab ----------
@@ -1394,6 +1467,7 @@
     var hk = '<div class="kpis k3">' + kpi(t('packersToday'), list.length + ' ' + esc(t('people')), '<b>' + esc(t('packingNow')) + ' ' + nowN + ' ' + esc(t('people')) + '</b>') +
       kpi(t('doneToday'), fmt(gt.done) + ' ' + esc(t('tasks')), fmt(gt.doneOrders) + ' ' + esc(t('orders'))) +
       kpi(t('stillPack'), fmt(gt.left) + ' ' + esc(t('tasks')), fmt(gt.leftOrders) + ' ' + esc(t('orders')), 'act') + '</div>';
+    hk += oldWarn(S.packs);
     if (PHONE) return hk + packerPhone(list, un, gt, so, seg, day);
     var L = ' class="num gl"', dim = '<span class="dim">·</span>';
     function gh(key) { return '<th colspan="2" class="gl ctr">' + esc(t(key)) + '</th>'; }
@@ -1427,7 +1501,7 @@
     if (un.left) h += '<tr class="sum"><td class="b">' + esc(t('noPacker')) + '</td><td></td><td></td><td></td><td' + L + '><span class="dim">—</span></td><td class="num dim">—</td><td' + L + '>' + z(un.left, 1) + '</td><td class="num">' + z(un.leftOrders, 1) +
       '</td><td' + L + '><span class="dim">—</span></td><td class="num dim">—</td><td class="gl">' + un.split.join(' / ') + '</td><td>' + seg(un.split) + '</td></tr>';
     h += '<tr class="sum tot"><td class="b">' + esc(t('totalP')) + '</td><td></td><td></td><td></td><td' + L + '>' + z(gt.packing, 1) + '</td><td class="num">' + z(gt.packingOrders, 1) + '</td><td' + L + '>' + z(gt.left, 1) + '</td><td class="num">' + z(gt.leftOrders, 1) +
-      '</td><td' + L + '>' + z(gt.done, 1) + '</td><td class="num">' + z(gt.doneOrders, 1) + '</td><td class="gl">' + gt.split.map(fmt).join(' / ') + '</td><td>' + seg(gt.split) + '</td></tr></table></div><div class="note">' + esc(t('packNote')) + ' ' + esc(t('idleNoteP')) + '</div></div>';
+      '</td><td' + L + '>' + z(gt.done, 1) + '</td><td class="num">' + z(gt.doneOrders, 1) + '</td><td class="gl">' + gt.split.map(fmt).join(' / ') + '</td><td>' + seg(gt.split) + '</td></tr></table></div><div class="note">' + esc(t('packNote') + (S.packs.old && S.packs.old.n ? ' ' + t('oldN', S.packs.old.n) : '')) + ' ' + esc(t('idleNoteP')) + '</div></div>';
     return h;
   }
   /* Phone layout of the packer tab: one card per packer, like the picker tab. */
@@ -1454,7 +1528,7 @@
     });
     if (un.left) h += '<div class="card pc"><div class="rh"><span class="nm">' + esc(t('noPacker')) + '</span></div>' + trio(un, true) + tail(un) + '</div>';
     h += '<div class="card pc tot"><div class="rh"><span class="nm">' + esc(t('totalP')) + '</span></div>' + trio(gt) + tail(gt) + '</div>';
-    return h + '<div class="note">' + esc(t('packNote')) + ' ' + esc(t('idleNoteP')) + '</div>';
+    return h + '<div class="note">' + esc(t('packNote') + (S.packs.old && S.packs.old.n ? ' ' + t('oldN', S.packs.old.n) : '')) + ' ' + esc(t('idleNoteP')) + '</div>';
   }
 
   /* Per carrier and line: tasks and orders by state, and which pickers are on it. */
@@ -1495,7 +1569,7 @@
           '<span class="cnt">' + fmt(c.awO + c.pkO + c.unO) + ' ' + esc(t('orders')) + ' ' + esc(t('leftOf')) + '</span></div>' + four(c) + who(c) +
           (open ? mine.map(function (g) { return '<div class="ot"><div class="l1"><span class="code">' + esc(g.label.slice(c.label.length + 3)) + '</span></div>' + four(g) + who(g) + '</div>'; }).join('') : '') + '</div>';
       });
-      return h + '<div class="note">' + esc(t('carrierNote')) + ' ' + esc(t('doneNote')) + '</div>';
+      return h + '<div class="note">' + esc(t('carrierNote')) + ' ' + doneNote(S.people) + '</div>';
     }
     function row(g, cls, label) {
       var n = heads(g), p = per(g), names = Object.keys(g.who).sort(function (a, b) { return g.who[b] - g.who[a]; });
@@ -1511,7 +1585,7 @@
       h += row(c, 'grpc', dot(carrierColor(c.carrier)) + esc(c.label));
       if (mine.length > 1 || (mine[0] && mine[0].label !== c.label)) mine.forEach(function (g) { h += row(g, '', '<span class="ind">' + esc(g.label.slice(c.label.length + 3)) + '</span>'); });
     });
-    return h + '</table></div><div class="note">' + esc(t('carrierNote')) + ' ' + esc(t('doneNote')) + '</div></div>';
+    return h + '</table></div><div class="note">' + esc(t('carrierNote')) + ' ' + doneNote(S.people) + '</div></div>';
   }
 
   function logWhen(e) { var d = new Date(e.t); return pad(d.getMonth() + 1) + '/' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()); }
