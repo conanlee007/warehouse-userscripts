@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lecangs WMS 2C Outbound Assistant
 // @namespace    lecangs.wms.outbound-assistant
-// @version      1.11.1
+// @version      1.11.2
 // @description  View-only: Large Parcel 2C dashboard (stages, completion, hourly work), suggested picking-task priorities and waves, load per picker and per carrier. It only reads; it never changes WMS.
 // @homepageURL  https://github.com/conanlee007/warehouse-userscripts
 // @updateURL    https://raw.githubusercontent.com/conanlee007/warehouse-userscripts/main/wms-2c-outbound-assistant.user.js
@@ -316,7 +316,7 @@
     return {
       id: String(x.id), code: x.code || '', wave: x.sourceCode || '', status: x.taskStatus, statusLabel: x.taskStatusLabel || x.taskStatus,
       orders: +x.orderNum || 0, skus: +x.itemClassNum || 0, carrier: x.wmsCarrierName || '', line: x.wmsLineName || '', cnc: cncOf(x), zone: x.warehouseAreaCodes || '', level: x.locationTypeLabel || '',
-      picker: (x.assignee && x.assignee.username) || '', worker: (x.worker && x.worker.username) || '', single: x.category === 'SINGLE_LOCATION', created: x.createTime || x.gmtCreate || '', start: x.startPickTime || x._startPickTime || '', end: x.endPickTime || x._endPickTime || '',
+      picker: (x.assignee && x.assignee.username) || '', worker: (x.worker && x.worker.username) || '', single: x.category === 'SINGLE_LOCATION', created: x.createTime || codeDay(x.code), start: x.startPickTime || x._startPickTime || '', end: x.endPickTime || x._endPickTime || '',
       over: /^(yes|是|s[ií])$/i.test(String(x.overtimeStrLabel || '').trim()), due: false, cur: RANK[cur] == null ? 'NORMAL' : cur,
       eligible: !x.agvType && (!x.pickTaskType || x.pickTaskType === 'NORMAL')     // WMS itself leaves AGV and urgent picking tasks out of Adjust priority
     };
@@ -642,8 +642,21 @@
      day is read again only when its number of finished tasks changed (one request for one row tells), and that number is asked
      only for the creation days of tasks that left the open list since the last look (nothing left: nothing asked). A day first
      noticed at a finished-read is asked again at the next one, in case the task was only between two status lists. The first
-     two finished-reads after a page load ask every day. */
+     two finished-reads after a page load ask every day.
+     First look at a day (nothing kept yet): yesterday and the days that still have open tasks are read in full; for an older
+     day without open tasks only the number is kept and nothing counted (v1.11.2: at GAE seven days are about 8,000 finished
+     tasks, and the open tasks were all from yesterday and today). Such a day is read once something created on it is seen
+     leaving the open list. */
   var OLD_KEY = 'wms2cAssistant.doneOld', OLD_DAYS = 7, OLD = null;
+  /* The creation day as the task code carries it (PK-2C-143-261204-3509, OP-143-261204-1315 -> 2026-12-04, warehouse date):
+     the picking task row has no creation time. Checked on real rows 2026-12-05: every code matched the creation-date filter. */
+  function codeDay(code) { var m = /-(\d{2})(\d{2})(\d{2})-\d+$/.exec(String(code || '')); return m ? '20' + m[1] + '-' + m[2] + '-' + m[3] + ' 00:00:00' : ''; }
+  /* Creation days of the tasks in a list; null when one has no usable creation day. */
+  function daysOf(list) {
+    var o = {}, ok = true;
+    list.forEach(function (x) { var c = tm(x.created); if (c) o[c.d] = 1; else ok = false; });
+    return ok ? o : null;
+  }
   /* Creation days of the tasks that were open in `before` and are not in `now`; null when one of them has no usable creation
      time (then every day is asked). */
   function goneDaysOf(before, now) {
@@ -655,7 +668,7 @@
   function joinDays(a, b) { return a && b ? merge(a, b) : null; }
   /* io: range(day) -> the filter for one creation day, count(range, status) -> rows there are (-1 = not told),
      read(range, status) -> all rows, norm(row). Resolves to { rows: finished today, fail: reads that failed }. */
-  function doneEarlier(kind, wh, day, statuses, io, ask) {
+  function doneEarlier(kind, wh, day, statuses, io, ask, openDays) {
     if (!OLD) OLD = readJson(OLD_KEY, {});
     var key = wh.id + '|' + day, c = OLD[kind] && OLD[kind].key === key ? OLD[kind] : (OLD[kind] = { key: key, days: {} });
     var st = { todo: 0, done: 0, fail: 0 }, jobs = [], dirty = false, days = [];
@@ -667,9 +680,10 @@
         if (have[sk] && ask && !ask[d]) return;       // nothing created that day left the open list since the last look
         jobs.push(function () {
           if (S.authLost) return Promise.resolve();
-          return (have[sk] ? io.count(range, sk) : Promise.resolve(-1)).then(function (n) {   // nothing kept yet: read straight away
-            if (have[sk] && n >= 0 && have[sk].n === n) return null;
-            if (n === 0) { have[sk] = { n: 0, rows: [] }; dirty = true; return null; }
+          var first = !have[sk], light = first && d !== days[0] && !!openDays && !openDays[d];   // an older day with nothing open: number only
+          return (first && !light ? Promise.resolve(-1) : io.count(range, sk)).then(function (n) {   // to be read anyway: no need to ask the number
+            if (!first && n >= 0 && have[sk].n === n) return null;
+            if (n === 0 || (light && n > 0)) { have[sk] = { n: n, rows: [] }; dirty = true; return null; }
             return io.read(range, sk).then(function (rows) { have[sk] = { n: n >= 0 ? n : rows.length, rows: rows.map(io.norm).filter(endsToday) }; dirty = true; });
           }).then(null, function () { st.fail++; }).then(function () { st.done++; S.prog = t('oldReading') + ' ' + st.done + ' / ' + st.todo; render(); });
         });
@@ -712,7 +726,7 @@
           range: function (d) { return merge(common, { createStartTime: d + ' 00:00:00', createEndTime: d + ' 23:59:59' }); },
           count: function (rg, sk) { return apiRaw('POST', U.pickPage, merge(rg, { currentPage: 1, pageSize: 1, pickTaskStatus: sk })).then(function (j) { return j.totalCount != null && isFinite(+j.totalCount) ? +j.totalCount : -1; }); },
           read: fetchByStatus, norm: function (x) { return kindOf(normTask(x)); }
-        }, seen).then(function (o) { return { openNow: openNow, done: withEarlier(done, o), old: { n: o.rows.length, fail: o.fail }, goneDays: o.fail ? seen : od }; });
+        }, seen, daysOf(openNow)).then(function (o) { return { openNow: openNow, done: withEarlier(done, o), old: { n: o.rows.length, fail: o.fail }, goneDays: o.fail ? seen : od }; });
       }).then(function (d) {
         var gone = full ? [] : goneSince(prev.tasks, d.openNow, d.done);
         S.people = { at: Date.now(), doneAt: full ? Date.now() : prev.doneAt, key: key, tasks: d.openNow.concat(d.done, gone), seq: (S.people ? S.people.seq : 0) + 1, noVisits: !!noVisits, old: d.old, goneDays: d.goneDays };
@@ -756,7 +770,7 @@
     var st = String(x.status || x.taskStatus || '').toUpperCase(), who = (x.worker && x.worker.username) || '';
     return {
       id: String(x.id), code: x.code || '', src: x.taskSourceCode || '', status: st, statusLabel: x.statusLabel || st, orders: +x.orderNum || 0, skus: +x.itemClassNum || 0,
-      carrier: x.wmsCarrierName || '', line: x.wmsLineName || '', cnc: cncOf(x.waveConditionInfo || x), who: who, created: x.createTime || '', start: x.startTime || '', end: x.endTime || '', cur: 'NORMAL',
+      carrier: x.wmsCarrierName || '', line: x.wmsLineName || '', cnc: cncOf(x.waveConditionInfo || x), who: who, created: x.createTime || codeDay(x.code), start: x.startTime || '', end: x.endTime || '', cur: 'NORMAL',
       kind: PACK_DONE.test(st) ? 'dn' : /START|PACKING|PROCESS/.test(st) ? 'pk' : who ? 'aw' : 'un'
     };
   }
@@ -783,7 +797,7 @@
           range: function (d) { return { startCreateTime: d + ' 00:00:00', endCreateTime: d + ' 23:59:59' }; },
           count: function (rg, sk) { return apiRaw('POST', U.packPage, merge(rg, { pagination: { currentPage: 1, pageSize: 1 }, taskStatus: sk })).then(packTotal); },
           read: fetchPacks, norm: normPack
-        }, seen).then(function (o) { return { openNow: openNow, done: withEarlier(done, o), old: { n: o.rows.length, fail: o.fail }, goneDays: o.fail ? seen : od }; });
+        }, seen, daysOf(openNow)).then(function (o) { return { openNow: openNow, done: withEarlier(done, o), old: { n: o.rows.length, fail: o.fail }, goneDays: o.fail ? seen : od }; });
       }).then(function (d) {
         var gone = full ? [] : goneSince(prev.tasks, d.openNow, d.done);
         S.packs = { at: Date.now(), doneAt: full ? Date.now() : prev.doneAt, key: key, tasks: d.openNow.concat(d.done, gone), old: d.old, goneDays: d.goneDays };
