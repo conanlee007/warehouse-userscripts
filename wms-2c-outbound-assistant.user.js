@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Lecangs WMS 2C Outbound Assistant
 // @namespace    lecangs.wms.outbound-assistant
-// @version      1.13.0
+// @version      1.14.0
 // @description  View-only: Large Parcel 2C dashboard (stages, completion, hourly work), suggested picking-task priorities and waves, load per picker and per carrier. It only reads; it never changes WMS.
 // @homepageURL  https://github.com/conanlee007/warehouse-userscripts
 // @updateURL    https://raw.githubusercontent.com/conanlee007/warehouse-userscripts/main/wms-2c-outbound-assistant.user.js
@@ -37,6 +37,7 @@
   /* View-only build switch. The published (GitHub) copy is generated with this set to true: it shows everything
      but has no button that changes WMS, and requests to the two write addresses are refused. */
   var VIEW_ONLY = true;
+  var SUM_BUSY = false;   // true while the Summary button walks through the warehouses (here or in another tab): nothing else may read meanwhile
   var HOST_ID = 'wms-2c-assistant-host';
   if (window.top !== window.self || document.getElementById(HOST_ID)) return;
 
@@ -842,6 +843,7 @@
 
   /* ---------- reading, with one place for errors ---------- */
   function refresh(auto) {
+    if (SUM_BUSY) return Promise.resolve();
     if (S.tab === 'board') { Board.refresh(); return Promise.resolve(); }
     if (S.busy || S.loading) return Promise.resolve();
     var live = isLive(S.tab), d = live ? tabData(S.tab) : null, age = d ? Date.now() - d.at : 0, failed = false;
@@ -1820,7 +1822,7 @@
   setInterval(renderFab, 2000);
   /* Picker / packer / carrier tabs re-read by themselves, only while somebody can see them. */
   setInterval(function () {
-    if (!S.open || !isLive(S.tab) || S.busy || S.loading || !$ov.hidden || document.visibilityState !== 'visible' || !token()) return;
+    if (SUM_BUSY || !S.open || !isLive(S.tab) || S.busy || S.loading || !$ov.hidden || document.visibilityState !== 'visible' || !token()) return;
     var d = tabData(S.tab);
     if (d && Date.now() - d.at >= AUTO_MS * S.slow) refresh(true);
   }, 15000);
@@ -2282,7 +2284,7 @@
     });
     /* Runs only while the dashboard tab is showing: keeps the status line current and re-reads when the interval is up. */
     setInterval(function () {
-      if (!S.open) return;
+      if (!S.open || SUM_BUSY) return;
       renderStatus();
       if (autoOn() && !S.loading && S.updatedAt && Date.now() >= S.nextAt) reload();
     }, 1000);
@@ -2369,6 +2371,7 @@
       wh: function () { return S.wh; }
     };
   }
+
 
   /* ---------- styles ---------- */
   function css() {
